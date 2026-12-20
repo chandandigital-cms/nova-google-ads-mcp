@@ -1,0 +1,57 @@
+[project]
+name = "nova-ads-platform"
+version = "1.0.0rc1"
+description = "Nova Google Ads MCP: self-hosted Google Ads MCP server for Claude, ChatGPT and AI agents. Developed & maintained by Chandan Digital."
+readme = "README.md"
+authors = [{ name = "Chandan Digital" }]
+maintainers = [{ name = "Chandan Digital" }]
+keywords = ["google-ads", "mcp", "mcp-server", "model-context-protocol", "google-ads-api", "claude", "chatgpt", "ai-agents", "ppc", "ppc-automation"]
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "gunicorn>=22",
+  "sqlalchemy>=2.0",
+  "alembic>=1.13",
+  "pymysql>=1.1",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "cryptography>=42",
+  "argon2-cffi>=23",
+  "pyotp>=2.9",
+  "httpx>=0.27",
+  "mcp>=2.4,<3",
+  "google-ads>=35.1.0",
+  "celery>=5.4",
+  "redis>=5",
+  "jinja2>=3.1",
+  "python-multipart>=0.0.9",
+  "openpyxl>=3.1",
+  "a2wsgi>=1.10",
+]
+
+[project.urls]
+Homepage = "https://chandandigital.com/"
+Repository = "https://github.com/chandandigital-cms/nova-google-ads-mcp"
+Documentation = "https://github.com/chandandigital-cms/nova-google-ads-mcp/tree/main/docs"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pip-audit>=2.7"]
+
+[project.scripts]
+nova-ads = "nova_ads.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["nova_ads*"]
+
+[tool.setuptools.package-data]
+nova_ads = ["templates/*.html", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs a real Google Ads test account (NOVA_LIVE_TESTS=1)"]

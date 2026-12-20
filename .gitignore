@@ -1,0 +1,16 @@
+.env
+*.db
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.bak*
+data/
+stderr.log
+tmp/
+public/
+.env.*
+!.env.example

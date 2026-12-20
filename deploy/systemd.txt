@@ -1,0 +1,70 @@
+# systemd units for a non-Docker Linux VPS. Save each block as /etc/systemd/system/<name>.service,
+# then: systemctl daemon-reload && systemctl enable --now nova-web nova-mcp nova-worker nova-beat
+# Assumes: user "nova", code in /opt/nova-ads, virtualenv /opt/nova-ads/venv, config /opt/nova-ads/.env (chmod 600, owner nova).
+
+# ---- nova-web.service
+[Unit]
+Description=Nova Ads dashboard
+After=network.target mysql.service redis-server.service
+[Service]
+User=nova
+WorkingDirectory=/opt/nova-ads
+EnvironmentFile=/opt/nova-ads/.env
+ExecStart=/opt/nova-ads/venv/bin/gunicorn nova_ads.web:app -k uvicorn.workers.UvicornWorker -w 3 -b 127.0.0.1:8000 --timeout 180
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+
+# ---- nova-mcp.service
+[Unit]
+Description=Nova Ads MCP (Streamable HTTP)
+After=network.target mysql.service
+[Service]
+User=nova
+WorkingDirectory=/opt/nova-ads
+EnvironmentFile=/opt/nova-ads/.env
+ExecStart=/opt/nova-ads/venv/bin/gunicorn "nova_ads.mcp_server:http_app()" -k uvicorn.workers.UvicornWorker -w 2 -b 127.0.0.1:8001 --timeout 300
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+
+# ---- nova-worker.service
+[Unit]
+Description=Nova Ads Celery worker
+After=network.target redis-server.service
+[Service]
+User=nova
+WorkingDirectory=/opt/nova-ads
+EnvironmentFile=/opt/nova-ads/.env
+ExecStart=/opt/nova-ads/venv/bin/celery -A nova_ads.worker worker -l info --concurrency 2
+Restart=always
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+
+# ---- nova-beat.service
+[Unit]
+Description=Nova Ads Celery beat (schedules)
+After=network.target redis-server.service
+[Service]
+User=nova
+WorkingDirectory=/opt/nova-ads
+EnvironmentFile=/opt/nova-ads/.env
+ExecStart=/opt/nova-ads/venv/bin/celery -A nova_ads.worker beat -l info --schedule /tmp/celerybeat-schedule
+Restart=always
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+
+# ---- daily MySQL backup (crontab -e as root)
+# 15 2 * * * mysqldump --single-transaction --routines nova_ads | gzip > /var/backups/nova_ads_$(date +\%F).sql.gz && find /var/backups -name 'nova_ads_*.sql.gz' -mtime +30 -delete
+# Back up /opt/nova-ads/.env separately and offline: without TOKEN_ENCRYPTION_KEY the stored Google tokens cannot be decrypted.

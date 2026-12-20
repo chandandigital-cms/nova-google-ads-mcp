@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Nova Ads Platform</title>
+<link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
+<script src="/static/app.js?v={{ asset_v }}" defer></script>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/static/favicon.png">
+</head>
+{% macro icon(name) %}{% set d = (icons or {}).get(name) %}{% if d %}<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">{% for part in d.split("|") %}<path d="{{ part }}"/>{% endfor %}</svg>{% endif %}{% endmacro %}
+{% macro render(b) %}
+    {% if b.type == "alert" %}
+      <div class="alert {{ b.level }}" role="status">{{ b.text }}</div>
+    {% elif b.type == "text" %}
+      {% if b.text %}<p>{{ b.text }}</p>{% endif %}
+    {% elif b.type == "print" %}
+      <p class="noprint muted">To save as PDF use your browser's Print (Ctrl+P / Cmd+P) and choose "Save as PDF"; navigation is hidden in print.</p>
+    {% elif b.type == "kv" %}
+      <section class="card">{% if b.title %}<h2>{{ b.title }}</h2>{% endif %}
+        <dl class="kv">{% for k, v in b["items"].items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl></section>
+    {% elif b.type == "stats" %}
+      <section class="stats">{% for it in b["items"] %}<div class="stat"><div class="tile">{{ icon(it[2] if it|length > 2 else "chart") }}</div><div><span>{{ it[0] }}</span><strong>{{ it[1] if it[1] is not none else "n/a" }}</strong></div></div>{% endfor %}</section>
+    {% elif b.type == "table" %}
+      <section class="card">{% if b.title %}<h2>{{ b.title }}</h2>{% endif %}
+      {% if b.rows %}
+        <div class="scroll"><table><thead><tr>{% for c in b.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for r in b.rows %}<tr>{% for v in r %}<td>{{ v if v is not none else "" }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+        {% if b.note %}<p class="muted">{{ b.note }}</p>{% endif %}
+      {% else %}<p class="muted">No rows.</p>{% endif %}</section>
+    {% elif b.type == "json" %}
+      <section class="card">{% if b.title %}<h2>{{ b.title }}</h2>{% endif %}<pre>{{ b.data | tojson(indent=2) }}</pre></section>
+    {% elif b.type == "form" %}
+      <form method="{{ b.method or 'post' }}" action="{{ b.action }}" class="card form{% if b.inline %} inline{% endif %}">
+        {% if not b.public and (b.method or 'post') == 'post' %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
+        {% for f in b.fields %}
+          {% if f.type == "hidden" %}<input type="hidden" name="{{ f.name }}" value="{{ f.value }}">
+          {% elif f.type == "checkbox" %}<label class="check"><input type="checkbox" name="{{ f.name }}" value="{{ f.value }}"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>
+          {% elif f.type == "select" %}<label>{{ f.label }}<select name="{{ f.name }}">{% for v, t in f.options %}<option value="{{ v }}">{{ t }}</option>{% endfor %}</select></label>
+          {% else %}<label>{{ f.label }}<input type="{{ f.type }}" name="{{ f.name }}" value="{{ f.value or '' }}"{% if f.autocomplete %} autocomplete="{{ f.autocomplete }}"{% endif %}></label>{% endif %}
+        {% endfor %}
+        <button type="submit">{{ b.submit }}</button>
+      </form>
+    {% elif b.type == "buttons" %}
+      <div class="buttons">{% if b.label %}<span>{{ b.label }}</span>{% endif %}
+        {% for it in b["items"] %}<form method="post" action="{{ it.action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"{% if it.danger %} class="danger"{% endif %}>{{ it.text }}</button></form>{% endfor %}</div>
+    {% elif b.type == "links" %}
+      <div class="links noprint">{% for it in b["items"] %}<a href="{{ it.href }}">{{ it.text }}</a>{% endfor %}</div>
+    {% elif b.type == "link" %}
+      <p class="noprint"><a href="{{ b.href }}">{{ b.text }}</a></p>
+    {% elif b.type == "account" %}
+      <section class="card account">
+        <h2>{{ b.a.name }} <small>{{ b.a.customer_id }} · {{ b.a.currency }} · {{ b.a.timezone }}{% if b.a.manager %} · manager{% endif %}{% if b.a.login_customer_id %} · via {{ b.a.login_customer_id }}{% endif %}</small></h2>
+        <div class="links">{% for l in b.links %}<a href="{{ l.href }}">{{ l.text }}</a>{% endfor %}</div>
+        {% if b.admin %}
+        <form method="post" action="/accounts/{{ b.a.customer_id }}/settings" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label class="check"><input type="checkbox" name="allowed"{% if b.allowed %} checked{% endif %}> AI access allowed</label>
+          <label>Daily budget cap <input type="text" name="cap" value="{{ b.cap }}" placeholder="none"></label>
+          <button type="submit">Save</button>
+        </form>
+        {% else %}<p class="muted">AI access: {{ "allowed" if b.allowed else "off" }}</p>{% endif %}
+      </section>
+    {% elif b.type == "rec" %}
+      <section class="card rec risk-{{ b.r.risk_level }}">
+        <h2>{{ b.r.problem }}</h2>
+        <dl class="kv"><dt>Recommended action</dt><dd>{{ b.r.recommended_action }}</dd><dt>Expected benefit</dt><dd>{{ b.r.expected_benefit }}</dd>
+        <dt>Risk</dt><dd>{{ b.r.risk_level }}</dd><dt>Confidence</dt><dd>{{ b.r.confidence }}</dd><dt>Validation</dt><dd>{{ b.r.validation_status }}</dd></dl>
+        <details><summary>Supporting data and proposed changes</summary><pre>{{ {"supporting_data": b.r.supporting_data, "proposed_changes": b.r.proposed_changes} | tojson(indent=2) }}</pre></details>
+      </section>
+    {% elif b.type == "finding" %}
+      <section class="card finding status-{{ b.f.status }}">
+        <h2><span class="badge">{{ b.f.status }}</span> {{ b.f.title }} <small>{{ b.f.area }} · weight {{ b.f.weight }}{% if b.f.status == "fail" %} · {{ b.f.severity }}{% endif %}</small></h2>
+        {% if b.f.recommendation %}<p>{{ b.f.recommendation }}</p>{% endif %}
+        <details><summary>Evidence</summary><pre>{{ b.f.evidence | tojson(indent=2) }}</pre></details>
+      </section>
+    {% elif b.type == "operation" %}
+      <section class="card op op-{{ b.o.action }}">
+        <h2>{{ b.o.action | upper }} {{ b.o.kind }} <small>{{ b.o.id }}{% if b.o.resource_name %} · {{ b.o.resource_name }}{% endif %}</small></h2>
+        <dl class="kv"><dt>Why</dt><dd>{{ b.o.reason }}</dd><dt>Spending effect</dt><dd>{{ b.o.spending_effect }}</dd><dt>Recovery</dt><dd>{{ b.o.recovery }}</dd>
+        {% if b.o.field_mask %}<dt>Fields</dt><dd>{{ b.o.field_mask | join(", ") }}</dd>{% endif %}</dl>
+        {% if b.o.before %}<div class="diff"><div><h3>Before</h3><pre>{{ b.o.before | tojson(indent=2) }}</pre></div><div><h3>After</h3><pre>{{ b.o.payload | tojson(indent=2) }}</pre></div></div>
+        {% else %}<pre>{{ b.o.payload | tojson(indent=2) }}</pre>{% endif %}
+      </section>
+    {% elif b.type == "row" %}
+      <div class="row">{% for x in b["items"] %}<div class="col">{{ render(x) }}</div>{% endfor %}</div>
+    {% elif b.type == "linechart" %}
+      {% set c = b.chart %}
+      <section class="card chart"><header><h2>{{ b.title }}</h2><span class="muted">{{ b.sub }}</span></header>
+        <svg viewBox="0 0 {{ c.w }} {{ c.h }}" role="img" aria-label="{{ b.title }}">
+          {% for y, v in c.ticks %}<line x1="{{ c.x0 }}" x2="{{ c.x1 }}" y1="{{ y }}" y2="{{ y }}" class="grid"/><text x="{{ c.x0 - 8 }}" y="{{ y + 4 }}" class="axis" text-anchor="end">{{ v }}</text>{% endfor %}
+          {% for x, lab in c.xlabels %}<text x="{{ x }}" y="{{ c.h - 6 }}" class="axis" text-anchor="middle">{{ lab }}</text>{% endfor %}
+          {% for l in c.lines %}<polygon points="{{ l.area }}" class="area {{ l.cls }}"/><polyline points="{{ l.points }}" class="line {{ l.cls }}"/>
+            {% for x, y, v in l.dots %}<circle cx="{{ x }}" cy="{{ y }}" r="3" class="dot {{ l.cls }}"><title>{{ v }}</title></circle>{% endfor %}{% endfor %}
+        </svg>
+        <div class="legend">{% for l in c.lines %}<span><i class="{{ l.cls }}"></i>{{ l.name }}</span>{% endfor %}</div></section>
+    {% elif b.type == "barchart" %}
+      {% set c = b.chart %}
+      <section class="card chart"><header><h2>{{ b.title }}</h2><span class="muted">{{ b.sub }}</span></header>
+        <svg viewBox="0 0 {{ c.w }} {{ c.h }}" role="img" aria-label="{{ b.title }}">
+          {% for y, v in c.ticks %}<line x1="{{ c.x0 }}" x2="{{ c.x1 }}" y1="{{ y }}" y2="{{ y }}" class="grid"/><text x="{{ c.x0 - 8 }}" y="{{ y + 4 }}" class="axis" text-anchor="end">{{ v }}</text>{% endfor %}
+          {% for bar in c.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.hgt }}" rx="6" class="bar"><title>{{ bar.label }}: {{ bar.v }}</title></rect>
+            <text x="{{ bar.cx }}" y="{{ c.h - 6 }}" class="axis" text-anchor="middle">{{ bar.label | replace("_", " ") }}</text>{% endfor %}
+        </svg></section>
+    {% elif b.type == "list" %}
+      <section class="card listcard"><header><h2>{{ b.title }}</h2>{% if b.action %}<a href="{{ b.action.href }}">{{ b.action.text }}</a>{% endif %}</header>
+        {% for it in b["items"] %}<a class="item" href="{{ it.href }}"><span><strong>{{ it.title }}</strong><small>{{ it.meta }}</small></span><em class="pill p-{{ it.badge }}">{{ it.badge | replace("_", " ") }}</em></a>
+        {% else %}<p class="muted">Nothing here yet.</p>{% endfor %}</section>
+    {% elif b.type == "accountlist" %}
+      <form method="get" action="/accounts" class="card searchbar" role="search">
+        <label class="search" aria-label="Search accounts">{{ icon("search") }}
+          <input type="search" name="q" value="{{ b.q }}" placeholder="Search by name or customer ID" data-filter="#account-rows" autocomplete="off"></label>
+        <select name="ai" aria-label="AI access filter">
+          {% for v, t in [("all", "All accounts"), ("on", "AI access on"), ("off", "AI access off")] %}<option value="{{ v }}"{% if b.ai == v %} selected{% endif %}>{{ t }}</option>{% endfor %}
+        </select>
+        <button type="submit">Search</button>
+        <span class="muted count" data-count>{{ b.rows | length }} of {{ b.total }} accounts</span>
+      </form>
+      <form method="post" action="/accounts/bulk" class="card accountlist">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="q" value="{{ b.q }}">
+        {% if b.admin %}
+        <div class="toolbar">
+          <div class="selection">
+            <label class="check"><input type="checkbox" data-select-all="ids" aria-label="Select all shown accounts"> Select all</label>
+            <span class="pill" data-selected>0 selected</span>
+            <span class="muted hint" data-hint>Tick accounts to enable actions</span>
+          </div>
+          <div class="actions">
+            <div class="segmented" role="group" aria-label="AI access">
+              <button type="submit" name="action" value="allow" data-needs-selection>{{ icon("shield") }}AI access on</button>
+              <button type="submit" name="action" value="deny" data-needs-selection>{{ icon("stop") }}AI access off</button>
+            </div>
+            <div class="inputgroup" role="group" aria-label="Daily budget cap">
+              <label for="bulk-cap">Daily cap</label>
+              <input id="bulk-cap" type="text" name="cap" placeholder="none" inputmode="decimal">
+              <button type="submit" name="action" value="cap" data-needs-selection>Set</button>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+        <div class="scroll"><table>
+          <thead><tr>{% if b.admin %}<th class="sel"></th>{% endif %}<th>Account</th><th>Customer ID</th><th>Currency</th><th>Timezone</th><th>Type</th><th>AI access</th><th>Budget cap</th><th></th></tr></thead>
+          <tbody id="account-rows">
+          {% for r in b.rows %}
+            <tr data-search="{{ r.search }}">
+              {% if b.admin %}<td class="sel"><input type="checkbox" name="ids" value="{{ r.customer_id }}" aria-label="Select {{ r.name }}"></td>{% endif %}
+              <td><a href="{{ r.open }}"><strong>{{ r.name }}</strong></a>{% if r.login_customer_id %}<small class="muted"> via {{ r.login_customer_id }}</small>{% endif %}</td>
+              <td>{{ r.customer_id }}</td><td>{{ r.currency }}</td><td>{{ r.timezone }}</td><td>{{ "Manager" if r.manager else "Client" }}</td>
+              <td><em class="pill {{ 'p-succeeded' if r.allowed else 'p-cancelled' }}">{{ "On" if r.allowed else "Off" }}</em></td>
+              <td>{{ r.cap or "none" }}</td>
+              <td><a href="{{ r.open }}">Open</a></td>
+            </tr>
+          {% else %}<tr><td colspan="9" class="muted">No accounts match.</td></tr>{% endfor %}
+          </tbody></table></div>
+      </form>
+    {% elif b.type == "consent" %}
+      <form method="post" action="/oauth/consent" class="consent">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="req" value="{{ b.req }}">
+        {# Pressing Enter in the search box must never allow or deny: a disabled default button makes implicit submission do nothing. #}
+        <button type="submit" disabled hidden aria-hidden="true" tabindex="-1"></button>
+
+        <section class="card">
+          <header><h2><span class="step">1</span>Permissions</h2><span class="muted">What the app may do</span></header>
+          <div class="scopes">
+          {% for s in b.scopes %}
+            <label class="scope risk-{{ s.risk }}">
+              <input type="checkbox" name="scopes" value="{{ s.value }}" checked>
+              <span><strong>{{ s.title }}</strong><small>{{ s.desc }}</small></span>
+              <em class="pill p-{{ s.risk }}">{{ {"low": "Safe", "medium": "Needs approval", "high": "Live changes"}[s.risk] }}</em>
+            </label>
+          {% endfor %}
+          </div>
+        </section>
+
+        <section class="card">
+          <header><h2><span class="step">2</span>Ad accounts</h2><span class="muted">{{ b.accounts | length }} with AI access ON</span></header>
+          <p class="note">By default the app gets <strong>every account with AI access ON</strong>. Change that list in <a href="/accounts">Google Ads Accounts</a>.</p>
+          {% if b.accounts %}
+          <details class="advanced">
+            <summary>Advanced: limit this app to specific accounts</summary>
+            <div class="searchbar">
+              <label class="search" aria-label="Search accounts">{{ icon("search") }}
+                <input type="search" placeholder="Search by name or customer ID" data-filter="#consent-accounts" autocomplete="off"></label>
+              <span class="muted count" data-count>{{ b.accounts | length }} accounts</span>
+            </div>
+            <div class="toolbar">
+              <label class="check"><input type="checkbox" data-select-all="accounts" aria-label="Select all shown accounts"> Select all shown</label>
+              <span class="pill" data-selected>0 selected</span>
+              <span class="muted hint" data-hint>None ticked = all accounts with AI access ON</span>
+            </div>
+            <div class="scroll"><table>
+              <thead><tr><th class="sel"></th><th>Account</th><th>Customer ID</th></tr></thead>
+              <tbody id="consent-accounts">
+              {% for a in b.accounts %}
+                <tr data-search="{{ a.search }}"><td class="sel"><input type="checkbox" name="accounts" value="{{ a.id }}" id="acc-{{ a.id }}"></td>
+                  <td><label for="acc-{{ a.id }}"><strong>{{ a.name }}</strong></label></td><td>{{ a.id }}</td></tr>
+              {% endfor %}
+              </tbody></table></div>
+          </details>
+          {% else %}<p class="muted">No account has AI access ON yet, so the app will see no accounts.</p>{% endif %}
+        </section>
+
+        <section class="card decision">
+          <header><h2><span class="step">3</span>Decision</h2></header>
+          <p class="muted">You can disconnect the app any time in AI Access.</p>
+          <div class="buttons">
+            <button type="submit" name="decision" value="allow">{{ icon("check") }}Allow</button>
+            <button type="submit" name="decision" value="deny" class="secondary">{{ icon("stop") }}Deny</button>
+          </div>
+        </section>
+      </form>
+    {% elif b.type == "toolgroup" %}
+      <section class="card">
+        <h2>{{ b.ns }} <small>{{ "enabled" if b.enabled else "DISABLED" }}</small></h2>
+        {% if b.admin %}<form method="post" action="/tools/toggle" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="category:{{ b.ns }}"><button type="submit">{{ "Disable" if b.enabled else "Enable" }} namespace</button></form>{% endif %}
+        <div class="scroll"><table><thead><tr><th>Tool</th><th>Permission</th><th>Description</th><th>State</th></tr></thead><tbody>
+        {% for t in b.tools %}<tr><td><code>{{ t.name }}</code></td><td>{{ t.scope }}</td><td>{{ t.description }}</td>
+          <td>{% if b.admin %}<form method="post" action="/tools/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ t.name }}"><button type="submit">{{ "on" if t.enabled else "off" }}</button></form>{% else %}{{ "on" if t.enabled else "off" }}{% endif %}</td></tr>{% endfor %}
+        </tbody></table></div>
+      </section>
+    {% endif %}
+{% endmacro %}
+{% if nav %}
+<body class="app">
+<input type="checkbox" id="menu" class="menu-toggle" aria-label="Toggle menu">
+<label for="menu" class="menu-button">Menu</label>
+<nav class="side" aria-label="Main">
+  <a class="brand" href="/"><span class="logo">N</span><span><b>Nova Ads</b><small>Control panel</small></span></a>
+  {% for section, links in nav %}
+    <div class="section">{{ section }}</div>
+    {% for label, href, ic in links %}<a href="{{ href }}" class="{{ 'active' if path == href or (href != '/' and path and path.startswith(href)) else '' }}">{{ icon(ic) }}<span>{{ label }}</span></a>{% endfor %}
+  {% endfor %}
+  <p class="credit">Developed &amp; maintained by <a href="https://chandandigital.com/" target="_blank" rel="noopener">Chandan Digital</a></p>
+</nav>
+<div class="shell">
+  <header class="topbar">
+    <h1>{{ title }}</h1>
+    <div class="top-actions">
+      {% if stop %}<a class="chip danger" href="/security">{{ icon("stop") }}Emergency stop ON</a>{% endif %}
+      {% if user %}
+      <div class="me"><span class="avatar">{{ user.email[:1] | upper }}</span><span><b>{{ user.email.split("@")[0] }}</b><small>{{ "Administrator" if is_admin else "User" }}</small></span></div>
+      <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="icon-btn" aria-label="Sign out" title="Sign out">{{ icon("logout") }}</button></form>
+      {% endif %}
+    </div>
+  </header>
+  <main>
+    {% for b in blocks %}{{ render(b) }}{% endfor %}
+  </main>
+</div>
+{% else %}
+<body class="auth">
+<main class="auth-card">
+  <div class="auth-logo">{{ icon("shield") }}</div>
+  <h1>{{ title }}</h1>
+  <p class="muted">Nova Ads control panel</p>
+  {% for b in blocks %}{{ render(b) }}{% endfor %}
+  <p class="muted small">Access is logged. Repeated failures lock sign-in temporarily.</p>
+  <p class="muted small credit">Developed &amp; maintained by <a href="https://chandandigital.com/" target="_blank" rel="noopener">Chandan Digital</a></p>
+</main>
+{% endif %}
+</body>
+</html>
