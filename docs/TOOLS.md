@@ -1,6 +1,6 @@
 # MCP tool catalogue
 
-Generated from the code (91 tools). Permission: **read** = reads only; **draft** = creates a change plan (Google only sees `validate_only`); **apply** = executes an approved plan.
+Generated from the code (92 tools). Permission: **read** = reads only; **draft** = creates a change plan (Google only sees `validate_only`); **apply** = executes an approved plan.
 No tool can approve plans, manage tokens, users, credentials or security settings. Administrators can disable any tool or namespace in Dashboard > MCP Tools.
 
 ## account
@@ -239,3 +239,10 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | `tracking_audit_website` | read | Audit a public page's Google tracking (GTM, GA4, Ads tags, duplicates, Consent Mode) against the account's conversion setup. Page source only: does not prove tags fire. |
 | `tracking_gtm_read` | read | Read Google Tag Manager: accounts, containers, workspaces, tags, triggers, variables, versions, workspace status (path like accounts/1/containers/2/workspaces/3/tags). Read-only. |
 
+## skill
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `skill_get` | read | Built-in Google Ads and YouTube Ads playbooks and checklists (audit, optimise, create). Without `skill` it lists them. |
+
+Prompts: `google_ads_audit`, `google_ads_optimize`, `google_ads_create_campaign`, `youtube_ads_audit`.

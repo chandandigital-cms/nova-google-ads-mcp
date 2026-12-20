@@ -119,3 +119,16 @@ def test_streamable_http_end_to_end(fake, monkeypatch):
         server.should_exit = True
         th.join(timeout=5)
         get_settings.cache_clear()
+
+
+def test_skills_built_in(fake):
+    tok = make_token(["read"])
+    names = {s["name"] for s in call("skill_get", tok)["data"]["skills"]}
+    assert {"google-ads", "google-ads-optimize", "google-ads-create", "youtube-ads", "google-audit", "youtube-audit", "gaql-notes"} <= names
+    assert "Google Ads expert playbook" in call("skill_get", tok, skill="google-ads")["data"]["content"]
+    with pytest.raises(M.ToolError):
+        call("skill_get", tok, skill="../config")
+    assert "1234567890" in M.google_ads_audit(account_id="1234567890") and "YouTube" in M.youtube_ads_audit()
+    prompts = asyncio.run(M.build_server().list_prompts())
+    assert {p.name for p in prompts} == {"google_ads_audit", "google_ads_optimize", "google_ads_create_campaign", "youtube_ads_audit"}
+    assert "five gates" in M.google_ads_optimize() and "brief: shoes" in M.google_ads_create_campaign(brief="shoes")
