@@ -207,3 +207,23 @@ def test_negative_keyword_needs_evidence(fake):
             E.create_optimisation_plan(db, p, ACCOUNT, [{"kind": "campaign_criterion", "action": "create", "reason": "Block junk",
                                                          "payload": {"campaign": CAMPAIGN, "negative": True, "keyword": {"text": "free", "matchType": "BROAD"}}}])
         assert e.value.code == "negative_needs_evidence"
+
+
+def test_campaign_removal_needs_pause_and_approval(fake, admin_user):
+    ad_group = f"customers/{ACCOUNT}/adGroups/33"
+    p = token_principal()
+    with D.session_scope() as db:
+        D.set_setting(db, "require_human_approval", False)
+        fake.put("campaign", CAMPAIGN, id="22", name="Main", status="ENABLED")
+        with pytest.raises(NovaError) as e:
+            E.create_removal_plan(db, p, ACCOUNT, "campaign", [CAMPAIGN], "Old campaign")
+        assert e.value.code == "pause_first"
+        fake.put("campaign", CAMPAIGN, id="22", name="Main", status="PAUSED")
+        out = E.create_removal_plan(db, p, ACCOUNT, "campaign", [CAMPAIGN], "Old campaign")
+        assert out["needs_human_approval"] is True and "remove" in out["required_permissions"]
+        fake.put("campaign", CAMPAIGN, id="22", name="Main", status="ENABLED")  # re-enabled after the draft
+        with pytest.raises(NovaError) as e:
+            E.validate_plan(db, p, out["plan_id"])
+        assert e.value.code == "pause_first"
+        fake.put("ad_group", ad_group, id="33", name="Group", status="PAUSED")
+        assert E.create_removal_plan(db, p, ACCOUNT, "ad_group", [ad_group], "Old group")["needs_human_approval"] is True

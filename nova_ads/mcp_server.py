@@ -430,7 +430,28 @@ def keyword_plan_negative(account_id: Acct, scope_resource: str, text: str, matc
                                                               "payload": {key: scope_resource, "negative": True, "keyword": {"text": text, "matchType": match_type}}}], source="keyword_plan_negative")
 
 
-@tool("keyword_plan_remove", "draft", "Draft REMOVING keywords or negatives (irreversible; always needs administrator approval).")
+def _ids(values: list[str], what: str) -> list[str]:
+    ids = [str(v).strip().split("/")[-1] for v in values or []]
+    if not 1 <= len(ids) <= 50 or any(not i.isdigit() for i in ids):
+        raise NovaError("invalid_input", f"Send 1 to 50 numeric {what} IDs.", 400)
+    return ids
+
+
+@tool("campaign_plan_remove", "draft", "Draft REMOVING campaigns. Permanent: Google can never enable a removed campaign again (history stays in reports). "
+      "Only campaigns that are already PAUSED qualify, and the plan always needs administrator approval in the dashboard. Prefer pausing.")
+def campaign_plan_remove(account_id: Acct, campaign_ids: list[str], reason: str) -> dict:
+    cid = customer_id(account_id)
+    return E.create_removal_plan(DB(), P(), cid, "campaign", [f"customers/{cid}/campaigns/{i}" for i in _ids(campaign_ids, "campaign")], reason)
+
+
+@tool("ad_group_plan_remove", "draft", "Draft REMOVING ad groups (with their ads and keywords). Permanent: a removed ad group can never be enabled again. "
+      "Only ad groups that are already PAUSED qualify, and the plan always needs administrator approval in the dashboard. Prefer pausing.")
+def ad_group_plan_remove(account_id: Acct, ad_group_ids: list[str], reason: str) -> dict:
+    cid = customer_id(account_id)
+    return E.create_removal_plan(DB(), P(), cid, "ad_group", [f"customers/{cid}/adGroups/{i}" for i in _ids(ad_group_ids, "ad group")], reason)
+
+
+@tool("keyword_plan_remove", "draft", "Draft REMOVING keywords or negatives (irreversible; needs administrator approval when approvals are required).")
 def keyword_plan_remove(account_id: Acct, kind: Literal["ad_group_criterion", "campaign_criterion", "shared_criterion"], resource_names: list[str], reason: str) -> dict:
     return E.create_removal_plan(DB(), P(), account_id, kind, resource_names, reason)
 

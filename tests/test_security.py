@@ -134,12 +134,15 @@ def test_cross_account_reference_refused():
                     reason="xxx", spending_effect="xxx", recovery="xxx")])
 
 
-def test_status_removed_refused_and_campaign_removal_refused():
+def test_status_removed_refused_and_campaign_removal_is_explicit():
     with pytest.raises(NovaError):
         _plan([P.op(id="a", kind="campaign", action="update", resource_name=f"customers/{ACCT}/campaigns/1", field_mask=["status"], payload={"status": "REMOVED"},
                     reason="xxx", spending_effect="xxx", recovery="xxx")])
-    with pytest.raises(NovaError):
-        _plan([P.op(id="a", kind="campaign", action="remove", resource_name=f"customers/{ACCT}/campaigns/1", reason="xxx", spending_effect="xxx", recovery="xxx")])
+    # An explicit removal is a valid plan shape; the engine enforces PAUSED-first and approval (tests/test_engine.py).
+    _plan([P.op(id="a", kind="campaign", action="remove", resource_name=f"customers/{ACCT}/campaigns/1", reason="xxx", spending_effect="xxx", recovery="xxx")])
+    with pytest.raises(NovaError):  # a removal still names one resource and nothing else
+        _plan([P.op(id="a", kind="campaign", action="remove", resource_name=f"customers/{ACCT}/campaigns/1", field_mask=["name"], payload={"name": "x"},
+                    reason="xxx", spending_effect="xxx", recovery="xxx")])
 
 
 def test_rsa_rules():

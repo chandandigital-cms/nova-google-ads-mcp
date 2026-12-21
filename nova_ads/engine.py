@@ -73,6 +73,17 @@ def _snake_path(p: str) -> str:
     return ".".join(camel_to_snake(x) for x in p.split("."))
 
 
+# Removing a campaign or ad group is permanent in Google Ads (it can never be enabled again), so it is allowed only for
+# resources that are already PAUSED, and the plan always needs administrator approval.
+PAUSE_FIRST = ("campaign", "ad_group")
+
+
+def _check_paused(o: dict, res: dict) -> None:
+    if o["action"] == "remove" and o["kind"] in PAUSE_FIRST and res.get("status") != "PAUSED":
+        raise NovaError("pause_first", f"{o['resource_name']} is {res.get('status') or 'not paused'}. Only PAUSED campaigns and ad groups "
+                        "can be removed: pause it first (campaign_plan_status), then draft the removal.", 409)
+
+
 def fetch_current(db: Session, account: D.AdsAccount, ops: list[dict]) -> dict[str, dict]:
     """Current value of every masked field (and existence for removals), batched per kind."""
     ads = ads_for(db, account)
@@ -82,7 +93,7 @@ def fetch_current(db: Session, account: D.AdsAccount, ops: list[dict]) -> dict[s
             by_kind.setdefault(o["kind"], []).append(o)
     out: dict[str, dict] = {}
     for kind, items in by_kind.items():
-        paths = sorted({f for o in items for f in o["field_mask"]})
+        paths = sorted({f for o in items for f in o["field_mask"]} | ({"status"} if kind in PAUSE_FIRST and any(o["action"] == "remove" for o in items) else set()))
         names = sorted({o["resource_name"] for o in items})
         for i in range(0, len(names), 100):
             chunk = names[i:i + 100]
@@ -107,6 +118,7 @@ def attach_before(db: Session, account: D.AdsAccount, ops: list[dict]) -> None:
         res = current.get(o["resource_name"])
         if res is None:
             raise NovaError("resource_missing", f"Resource {o['resource_name']} was not found in this account.", 404)
+        _check_paused(o, res)
         if o["action"] == "update":
             o["before"] = _observed(res, o["field_mask"])
 
@@ -148,7 +160,9 @@ def save_plan(db: Session, p: Principal, plan: dict, account: D.AdsAccount) -> d
 
 
 def needs_approval(db: Session, plan: dict) -> bool:
-    return bool(D.get_setting(db, "require_human_approval"))  # owner decision: removals follow the same setting
+    if any(o["action"] == "remove" and o["kind"] in PAUSE_FIRST for o in plan["operations"]):
+        return True  # owner decision: removing a campaign or ad group always needs a human, whatever the setting
+    return bool(D.get_setting(db, "require_human_approval"))  # owner decision: other removals follow the same setting
 
 
 def _new(db: Session, p: Principal, account: D.AdsAccount, ops: list[dict], business: dict, plan_id: str | None = None) -> dict:
@@ -339,7 +353,7 @@ def create_status_change_plan(db: Session, p: Principal, account_id: str, kind: 
 
 
 def create_removal_plan(db: Session, p: Principal, account_id: str, kind: str, resource_names: list[str], reason: str) -> dict:
-    """Explicit removal. Always requires human approval, whatever the require_human_approval setting says."""
+    """Explicit removal. Campaigns and ad groups must be PAUSED and always need approval; other kinds follow require_human_approval."""
     if not P.KINDS.get(kind, {}).get("removable"):
         raise NovaError("invalid_input", f"{kind} cannot be removed. Removable kinds: {[k for k, v in P.KINDS.items() if v.get('removable')]}.", 400)
     return create_optimisation_plan(db, p, account_id, [{"id": f"remove{i}", "kind": kind, "action": "remove", "resource_name": rn, "reason": reason}
@@ -609,6 +623,7 @@ def fresh_check(db: Session, account: D.AdsAccount, plan: dict) -> dict:
         res = current.get(o["resource_name"])
         if res is None:
             raise NovaError("stale_plan", f"{o['resource_name']} no longer exists. Rebuild the plan.", 409)
+        _check_paused(o, res)  # re-checked at validate and execute: someone may have re-enabled it since the draft
         if o["action"] == "update" and normalize(_observed(res, o["field_mask"])) != normalize(o["before"]):
             raise NovaError("stale_plan", f"A field of {o['resource_name']} changed after the draft (concurrent modification). Rebuild and review the plan.", 409)
     for o in plan["operations"]:

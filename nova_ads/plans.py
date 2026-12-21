@@ -23,14 +23,14 @@ from .security import fingerprint
 # ------------------------------------------------------------------ resource kinds
 KINDS: dict[str, dict[str, Any]] = {
     "campaign_budget": {"op": "campaignBudgetOperation", "coll": "campaignBudgets", "updatable": ["amountMicros", "name"]},
-    "campaign": {"op": "campaignOperation", "coll": "campaigns", "updatable": [
+    "campaign": {"op": "campaignOperation", "coll": "campaigns", "removable": True, "updatable": [
         "name", "status", "networkSettings.targetSearchNetwork", "networkSettings.targetContentNetwork",
         "networkSettings.targetGoogleSearch", "geoTargetTypeSetting.positiveGeoTargetType", "geoTargetTypeSetting.negativeGeoTargetType",
         "targetCpa.targetCpaMicros", "targetRoas.targetRoas", "maximizeConversions.targetCpaMicros",
         "maximizeConversionValue.targetRoas", "targetSpend.cpcBidCeilingMicros", "targetImpressionShare.location",
         "targetImpressionShare.locationFractionMicros", "targetImpressionShare.cpcBidCeilingMicros", "biddingStrategy",
         "campaignBudget", "trackingUrlTemplate", "finalUrlSuffix", "urlCustomParameters", "startDateTime", "endDateTime"]},
-    "ad_group": {"op": "adGroupOperation", "coll": "adGroups", "updatable": [
+    "ad_group": {"op": "adGroupOperation", "coll": "adGroups", "removable": True, "updatable": [
         "name", "status", "cpcBidMicros", "cpmBidMicros", "targetCpaMicros", "targetRoas", "trackingUrlTemplate", "finalUrlSuffix",
         "urlCustomParameters"]},
     "ad_group_criterion": {"op": "adGroupCriterionOperation", "coll": "adGroupCriteria", "removable": True, "updatable": [
