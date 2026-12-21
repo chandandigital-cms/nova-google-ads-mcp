@@ -70,7 +70,7 @@ STATIC = {
     "conversion_actions": "SELECT conversion_action.resource_name, conversion_action.id, conversion_action.name, conversion_action.status, conversion_action.type, conversion_action.category, conversion_action.primary_for_goal, conversion_action.counting_type, conversion_action.click_through_lookback_window_days, conversion_action.view_through_lookback_window_days, conversion_action.value_settings.default_value, conversion_action.attribution_model_settings.attribution_model, conversion_action.include_in_conversions_metric FROM conversion_action",
     "conversion_goals": "SELECT customer_conversion_goal.resource_name, customer_conversion_goal.category, customer_conversion_goal.origin, customer_conversion_goal.biddable FROM customer_conversion_goal",
     "bidding_strategies": "SELECT bidding_strategy.resource_name, bidding_strategy.id, bidding_strategy.name, bidding_strategy.type, bidding_strategy.status, bidding_strategy.campaign_count, bidding_strategy.target_cpa.target_cpa_micros, bidding_strategy.target_roas.target_roas FROM bidding_strategy",
-    "campaigns": "SELECT campaign.resource_name, campaign.id, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.start_date, campaign.end_date, campaign.campaign_budget, campaign_budget.amount_micros, campaign.tracking_url_template, campaign.final_url_suffix FROM campaign WHERE campaign.status != 'REMOVED'",
+    "campaigns": "SELECT campaign.resource_name, campaign.id, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.start_date_time, campaign.end_date_time, campaign.campaign_budget, campaign_budget.amount_micros, campaign.tracking_url_template, campaign.final_url_suffix FROM campaign WHERE campaign.status != 'REMOVED'",
     "ad_groups": "SELECT ad_group.resource_name, ad_group.id, ad_group.name, ad_group.status, ad_group.type, ad_group.cpc_bid_micros, campaign.id, campaign.name FROM ad_group WHERE ad_group.status != 'REMOVED'",
     "labels": "SELECT label.resource_name, label.id, label.name, label.status FROM label",
     "shared_sets": "SELECT shared_set.resource_name, shared_set.id, shared_set.name, shared_set.type, shared_set.member_count, shared_set.reference_count FROM shared_set WHERE shared_set.status = 'ENABLED'",
@@ -267,6 +267,9 @@ def _csv_safe(v: Any) -> Any:
 
 # ------------------------------------------------------------------ Keyword Planner
 def _kp_common(geo: list[str], language_id: str, network: str = "GOOGLE_SEARCH") -> dict:
+    from .plans import geo_resource
+    geo = [geo_resource(g) for g in geo]
+    language_id = str(language_id or "").removeprefix("languageConstants/")
     if len(geo) > 20 or any(not re.fullmatch(r"geoTargetConstants/\d+", g) for g in geo):
         raise NovaError("invalid_location", "Use geoTargetConstants/<id> values (keyword_planner_geo_search).", 400)
     if not re.fullmatch(r"\d+", language_id or ""):

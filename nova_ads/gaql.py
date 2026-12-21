@@ -34,6 +34,15 @@ _FIELD = re.compile(r"^[a-z_]+\.[a-z_0-9]+(\.[a-z_0-9]+)*$")
 _SELECT = re.compile(r"^\s*SELECT\s+([\w.,\s]+?)\s+FROM\s+(\w+)(.*)$", re.I | re.S)
 
 
+def _during_window(m: re.Match) -> str:
+    """Rewrites DURING LAST_N_DAYS (N other than 7, 14, 30) into the equivalent BETWEEN window ending yesterday."""
+    n = int(m.group(1))
+    if n in (7, 14, 30) or not 1 <= n <= 3650:
+        return m.group(0)
+    end = dt.date.today() - dt.timedelta(days=1)
+    return f"BETWEEN '{end - dt.timedelta(days=n - 1)}' AND '{end}'"
+
+
 def bounded_gaql(query: str, max_rows: int, requested: int | None = None) -> tuple[str, int]:
     """Validates caller GAQL and returns ``(query, limit)``. Rejects comments, semicolons, PARAMETERS,
     unknown resources, malformed fields and personal-data fields. Adds/bounds LIMIT."""
@@ -52,6 +61,9 @@ def bounded_gaql(query: str, max_rows: int, requested: int | None = None) -> tup
     tail = m.group(3)
     if re.search(r"\bPARAMETERS\b", tail, re.I):
         raise NovaError("invalid_query", "GAQL PARAMETERS are set by the server.", 400)
+    fixed = re.sub(r"\bDURING\s+LAST_(\d+)_DAYS\b", _during_window, tail, flags=re.I)
+    if fixed != tail:
+        query, tail = query[: len(query) - len(tail)] + fixed, fixed
     resource = m.group(2).lower()
     if resource == "change_event":
         cap = min(cap, 10_000)  # Google's own limit for change_event

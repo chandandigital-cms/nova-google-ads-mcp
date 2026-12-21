@@ -93,6 +93,25 @@ def tool_enabled(db: Session, name: str) -> bool:
     return True
 
 
+MAX_RESULT_CHARS = 100_000  # bigger results overflow AI clients' context (a 864-keyword list was 475 KB)
+
+
+def _fit(out: Any) -> tuple[Any, list[str]]:
+    """Trims the longest `rows` list (top level or one level down) until the result fits MAX_RESULT_CHARS."""
+    if not isinstance(out, dict) or len(json.dumps(out, default=str)) <= MAX_RESULT_CHARS:
+        return out, []
+    holders = [out] + [v for v in out.values() if isinstance(v, dict)]
+    holder = max((h for h in holders if isinstance(h.get("rows"), list)), key=lambda h: len(h["rows"]), default=None)
+    if holder is None:
+        return out, []
+    total = len(holder["rows"])
+    while len(holder["rows"]) > 1 and len(json.dumps(out, default=str)) > MAX_RESULT_CHARS:
+        holder["rows"] = holder["rows"][: len(holder["rows"]) * 3 // 4]
+    holder["truncated"], holder["rows_returned"] = True, len(holder["rows"])
+    return out, [f"Showing the first {len(holder['rows'])} of {total} rows so the result fits the AI context. Narrow the date range or "
+                 "filter with reporting_gaql_query (WHERE, ORDER BY, LIMIT), or use reporting_export for every row."]
+
+
 def _envelope(status: str, data: Any, warnings: list[str] | None = None, next_action: str | None = None) -> dict:
     return {"status": status, "data": data, "warnings": warnings or [], "errors": [], "next_action": next_action}
 
@@ -119,7 +138,8 @@ def tool(name: str, scope: Literal["read", "draft", "apply"], description: str, 
                         _p.reset(t2)
                     D.audit(db, "mcp", p.actor, f"tool:{name}", detail={"ms": round((time.monotonic() - started) * 1000)})
                     status = out.get("status", "succeeded") if isinstance(out, dict) and isinstance(out.get("status"), str) and name.startswith("change_plan") else "succeeded"
-                    return _envelope(status, out, warnings, out.get("next_action") if isinstance(out, dict) else None)
+                    out, fit_warnings = _fit(out)
+                    return _envelope(status, out, (warnings or []) + fit_warnings, out.get("next_action") if isinstance(out, dict) else None)
                 except NovaError as e:
                     db.rollback()
                     with D.session_scope() as db2:
@@ -185,14 +205,15 @@ def manager_account_hierarchy() -> dict:
     return {"links": links}
 
 
-@tool("account_change_history", "read", "Google Ads change events (who changed what, when) for the last N days (max 30, Google's limit). Raw old/new payloads are withheld.")
+@tool("account_change_history", "read", "Google Ads change events (what changed, when and through which client: UI, API, Editor...) for the last N days (max 30, Google's limit). User emails and raw old/new payloads are withheld.")
 def account_change_history(account_id: Acct, days: int = 14, limit: int = 1000) -> dict:
     import datetime as dt
     days = max(1, min(days, 30))
-    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    now = dt.datetime.now(dt.timezone.utc)
+    since, until = ((now - dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S"), (now + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"))
     q = (f"SELECT change_event.change_date_time, change_event.change_resource_type, change_event.change_resource_name, change_event.client_type, "
-         f"change_event.user_email, change_event.resource_change_operation, change_event.changed_fields FROM change_event "
-         f"WHERE change_event.change_date_time >= '{since}' ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 10000))}")
+         f"change_event.resource_change_operation, change_event.changed_fields FROM change_event "
+         f"WHERE change_event.change_date_time >= '{since}' AND change_event.change_date_time <= '{until}' ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 10000))}")
     return S.run_query(DB(), P(), account_id, q, limit)[1]
 
 
@@ -278,7 +299,15 @@ def campaign_list(account_id: Acct) -> dict:
     return S.report(DB(), P(), account_id, "campaigns")
 
 
-@tool("campaign_plan_create", "draft", "Draft a new campaign (PAUSED unless launch: true). spec.campaign_type: SEARCH (default), DISPLAY, SHOPPING, PERFORMANCE_MAX, DEMAND_GEN or APP. Money as decimal strings. Images/videos must already exist as assets (use asset_plan_create to upload). Performance Max is two steps (text assets first).")
+@tool("campaign_plan_create", "draft", "Draft a new campaign (PAUSED unless launch: true). spec.campaign_type: SEARCH (default), DISPLAY, SHOPPING, PERFORMANCE_MAX, DEMAND_GEN or APP. Money as decimal strings. Images/videos must already exist as assets (use asset_plan_create to upload). Performance Max is two steps (text assets first). "
+      "SEARCH spec (required *): name*, daily_budget*, contains_eu_political_advertising*, business_context* (object), "
+      "groups* [{name, keywords [{text, match_type EXACT|PHRASE|BROAD}], headlines (3-15, max 30 chars), descriptions (2-4, max 90), final_url, cpc_bid}], "
+      "bidding MANUAL_CPC|MAXIMIZE_CLICKS|MAXIMIZE_CONVERSIONS|MAXIMIZE_CONVERSION_VALUE|TARGET_IMPRESSION_SHARE, target_cpa, target_roas, cpc_bid_ceiling, "
+      "start_date/end_date YYYY-MM-DD, locations/excluded_locations [geo IDs], languages [IDs, 1000 = English], "
+      "proximities [{radius_km, latitude+longitude or address{country_code, city_name...}}], negative_keywords, schedules, devices, "
+      "sitelinks [{link_text, final_url}], callouts, launch. Other types: campaign_type, name, daily_budget, locations*, final_url, business_name, "
+      "headlines, descriptions, long_headline, marketing_images, square_images, logos, videos (asset resource names), target_cpa/target_roas. "
+      "Load skill_get google-ads-create first.")
 def campaign_plan_create(account_id: Acct, spec: dict) -> dict:
     return E.create_campaign_plan(DB(), P(), account_id, spec)
 

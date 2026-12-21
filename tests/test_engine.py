@@ -155,14 +155,14 @@ def test_lost_response_is_outcome_unknown_then_reconciled(fake, admin_user):
         assert len([m for m in fake.mutations if not m["validate_only"]]) == 1
 
 
-def test_removal_always_needs_approval(fake, admin_user):
+def test_removal_follows_the_approval_setting(fake, admin_user):  # owner decision: removals follow require_human_approval
     kw = f"customers/{ACCOUNT}/adGroupCriteria/33~44"
     fake.put("ad_group_criterion", kw, status="ENABLED")
     p = token_principal()
     with D.session_scope() as db:
         D.set_setting(db, "require_human_approval", False)
         out = E.create_removal_plan(db, p, ACCOUNT, "ad_group_criterion", [kw], "Remove a duplicate keyword")
-        assert out["needs_human_approval"] is True and "remove" in out["required_permissions"]
+        assert out["needs_human_approval"] is False and "remove" in out["required_permissions"]
         with pytest.raises(NovaError):
             E.create_removal_plan(db, p, ACCOUNT, "campaign", [CAMPAIGN], "nope")
 

@@ -16,6 +16,7 @@ dispatched at most once; mutations are never retried; uncertain outcomes are rec
 from __future__ import annotations
 
 import datetime as dt
+import re
 import uuid
 from typing import Any
 
@@ -241,6 +242,10 @@ def create_optimisation_plan(db: Session, p: Principal, account_id: str, changes
              "evidence": raw.get("evidence") or {}}
         if o["kind"] not in P.KINDS:
             raise NovaError("invalid_input", f"Change {i + 1}: unknown kind {o['kind']!r}.", 400)
+        for key, clock in (("startDateTime", "00:00:00"), ("endDateTime", "23:59:59")):
+            v = o["payload"].get(key)
+            if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?", v.strip()):
+                o["payload"][key] = f"{v.strip()[:10]} {clock}"  # Google: start at 00:00:00, end at 23:59:59
         if action == "create" and o["kind"] in ("campaign", "campaign_budget"):
             raise NovaError("use_campaign_workflow", "Create campaigns and budgets with campaign_plan_create so dependent resources stay consistent.", 400)
         if action == "create" and o["kind"] in ("ad_group_ad", "ad_group_criterion") and not o["payload"].get("negative") and "status" not in o["payload"]:

@@ -11,7 +11,9 @@ Safety rules carried over from src/google/ads.ts:
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
@@ -52,7 +54,13 @@ def map_google_failure(failure: dict | None, *, status: int = 400, validate_only
         return any(s in c for c in codes)
 
     code, message, http = "google_api_error", "Google rejected the request. Review the error codes and request ID.", 502
-    if has("CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION") or has("ACTION_NOT_PERMITTED"):
+    if has("DEVELOPER_TOKEN_NOT_APPROVED"):
+        code, http = "api_access_level_too_low", 403
+        message = ("Google allows this only with Basic or Standard Google Ads API access; the Google Cloud project behind this "
+                   "server has Explorer access, which blocks Keyword Planner, Reach and Audience planning, account creation and billing. "
+                   "Fix: complete Google Ads brand verification, then in Google Cloud Console > Google Ads API > Overview choose "
+                   "'Upgrade access level' > Basic. Until then use the account's own keyword and search-term reports.")
+    elif has("CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION") or has("ACTION_NOT_PERMITTED"):
         code, http = "production_access_restricted", 403
         message = ("The Google Cloud project only has Test access to the Google Ads API, so it cannot read or change production "
                    "accounts. Apply for Basic access for the Cloud project, or use a Google Ads test account.")
@@ -67,12 +75,25 @@ def map_google_failure(failure: dict | None, *, status: int = 400, validate_only
         code, http, message = "validation_failed", 422, "Google's validate-only check found problems with this plan."
     elif 400 <= status < 500:
         http = 404 if status == 404 else 400
+    if code in ("google_api_error", "validation_failed") and details:
+        d = details[0]
+        message = f"{message} Google says: {d['message']}" + (f" (field: {d['field_path']})" if d.get("field_path") else "")
+        if d.get("field_path", "").endswith(".location") and "UNKNOWN" in d.get("code", ""):
+            message += " This location cannot be targeted as sent: pick a City, Region or Country ID from keyword_planner_geo_search."
     if not details and fallback_message:
         details = [{"message": fallback_message[:300]}]
     return NovaError(code, message, http, details or None, request_id)
 
 
 # ------------------------------------------------------------------ real implementation
+# Clients, credentials and gRPC services are cached per (Google sign-in, login-customer-id) and reused by every request.
+# A new client per tool call opened new gRPC channels with their own auth threads; on shared hosting parallel calls hit
+# the thread limit ("pthread_create failed"), the auth thread never ran, and Google got requests with no credentials
+# (401 CREDENTIALS_MISSING).
+_CLIENTS: dict[tuple, dict[str, Any]] = {}
+_LOCK = threading.Lock()
+
+
 class GoogleAdsApi:
     """One instance per (Google connection, login-customer-id)."""
 
@@ -82,10 +103,16 @@ class GoogleAdsApi:
         from google.oauth2.credentials import Credentials
 
         s = get_settings()
-        creds = Credentials(token=None, refresh_token=refresh_token, client_id=s.google_client_id, client_secret=s.google_client_secret,
-                            token_uri="https://oauth2.googleapis.com/token")
-        self._client = GoogleAdsClient(credentials=creds, developer_token=s.google_ads_developer_token or None,
-                                       login_customer_id=login_customer_id, version=s.google_ads_api_version, use_proto_plus=True)
+        key = (hashlib.sha256(refresh_token.encode()).hexdigest(), login_customer_id, s.google_ads_api_version)
+        with _LOCK:
+            entry = _CLIENTS.get(key)
+            if entry is None:
+                creds = Credentials(token=None, refresh_token=refresh_token, client_id=s.google_client_id, client_secret=s.google_client_secret,
+                                    token_uri="https://oauth2.googleapis.com/token")
+                client = GoogleAdsClient(credentials=creds, developer_token=s.google_ads_developer_token or None,
+                                         login_customer_id=login_customer_id, version=s.google_ads_api_version, use_proto_plus=True)
+                entry = _CLIENTS[key] = {"creds": creds, "client": client, "services": {}, "lock": threading.Lock()}
+        self._entry, self._creds, self._client = entry, entry["creds"], entry["client"]
         self._meter = meter or (lambda _m: None)
         self._on_auth_failure = on_auth_failure or (lambda _m: None)
         self._refresh_token, self._login = refresh_token, login_customer_id
@@ -97,6 +124,19 @@ class GoogleAdsApi:
         return GoogleAdsApi(self._refresh_token, login_customer_id, self._meter, self._on_auth_failure)
 
     # -- helpers
+    def _ensure_token(self, force: bool = False) -> None:
+        from google.auth.transport.requests import Request
+        with self._entry["lock"]:
+            if force or not self._creds.valid:
+                self._creds.refresh(Request())  # RefreshError is handled by _run
+
+    def _service(self, name: str) -> Any:
+        with _LOCK:
+            svc = self._entry["services"].get(name)
+            if svc is None:
+                svc = self._entry["services"][name] = self._client.get_service(name)
+            return svc
+
     @staticmethod
     def _to_dict(message: Any, snake: bool = False) -> dict:
         from google.protobuf import json_format
@@ -119,9 +159,11 @@ class GoogleAdsApi:
         from google.auth.exceptions import RefreshError
 
         self._meter("google_ads_calls")
-        attempts = 1 if mutating else 4
+        attempts = 2 if mutating else 4  # the 2nd try of a change is used only after an authentication rejection
+        force_token = False
         for attempt in range(attempts):
             try:
+                self._ensure_token(force=force_token)
                 return fn()
             except GoogleAdsException as e:
                 err = map_google_failure(self._to_dict(e.failure), status=_grpc_status(e.error), validate_only=validate_only,
@@ -144,20 +186,36 @@ class GoogleAdsApi:
                     continue
                 code = "validation_unavailable" if validate_only else "google_unreachable"
                 raise NovaError(code, "Could not reach the Google Ads API (timeout or transient error).", 504) from e
+            except AttributeError as e:
+                # google-ads' logging interceptor raises this ('_FailureOutcome' has no 'get_cache') when a streaming
+                # call fails before its first response, hiding the real transient gRPC failure.
+                if "get_cache" not in str(e) or mutating:
+                    raise
+                if attempt < attempts - 1:
+                    time.sleep(min(30, 2 ** attempt * 2))
+                    continue
+                raise NovaError("google_unreachable", "Could not reach the Google Ads API (timeout or transient error).", 504) from e
+            except gex.Unauthenticated as e:
+                # Google rejected the request before running it, so one retry with a fresh token is safe even for changes.
+                if not force_token:
+                    force_token = True
+                    continue
+                self._on_auth_failure("credentials_expired")
+                raise NovaError("credentials_expired", "Google rejected the credentials. Reconnect Google in the dashboard.", 401) from e
             except gex.GoogleAPICallError as e:
                 raise NovaError("google_api_error", "Google returned an error.", 502, [{"message": str(e)[:300]}]) from e
         raise NovaError("google_unreachable", "Google Ads API retries exhausted.", 504)
 
     # -- API
     def list_accessible_customers(self) -> list[str]:
-        svc = self._client.get_service("CustomerService")
+        svc = self._service("CustomerService")
         res = self._run(lambda: svc.list_accessible_customers())
         return [n.split("/")[-1] for n in res.resource_names]
 
     def search(self, customer_id: str, query: str, limit: int, login_customer_id: str | None = None) -> SearchResult:
         if login_customer_id and login_customer_id != self._login:
             return self.with_login(login_customer_id).search(customer_id, query, limit)
-        svc = self._client.get_service("GoogleAdsService")
+        svc = self._service("GoogleAdsService")
         # Ask for one extra row so truncation is detected instead of guessed.
         q = re.sub(r"\bLIMIT\s+(\d+)\s*$", lambda m: f"LIMIT {int(m.group(1)) + 1}" if int(m.group(1)) == limit else m.group(0), query.strip(), flags=re.I)
         if not re.search(r"\bPARAMETERS\b", q, re.I):
@@ -177,14 +235,14 @@ class GoogleAdsApi:
         return self._run(go)
 
     def mutate(self, customer_id: str, operations: list[dict], validate_only: bool, partial_failure: bool = False) -> dict:
-        svc = self._client.get_service("GoogleAdsService")
+        svc = self._service("GoogleAdsService")
         req = self._request("MutateGoogleAdsRequest", {"customerId": customer_id, "mutateOperations": operations,
                                                        "validateOnly": validate_only, "partialFailure": partial_failure})
         res = self._run(lambda: svc.mutate(request=req, retry=None, timeout=120), mutating=True, validate_only=validate_only)
         return self._to_dict(res)
 
     def recommendations(self, customer_id: str, action: str, resource_names: list[str]) -> dict:
-        svc = self._client.get_service("RecommendationService")
+        svc = self._service("RecommendationService")
         if action == "apply":
             req = self._request("ApplyRecommendationRequest", {"customerId": customer_id, "partialFailure": False,
                                                                "operations": [{"resourceName": r} for r in resource_names]})
@@ -210,7 +268,7 @@ class GoogleAdsApi:
         type_name = self._CALLS.get((service, method))
         if not type_name:
             raise NovaError("unsupported_method", f"{service}.{method} is not exposed.", 400)
-        svc = self._client.get_service(service)
+        svc = self._service(service)
         req = self._request(type_name, request)
 
         def go() -> dict:

@@ -300,7 +300,14 @@ def https_url(u: str) -> str:
     return u
 
 
+def geo_resource(loc: str) -> str:
+    """Accepts '1007828' or 'geoTargetConstants/1007828' (AI clients send both)."""
+    loc = str(loc or "").strip()
+    return f"geoTargetConstants/{loc}" if loc.isdigit() else loc
+
+
 def _geo(loc: str) -> str:
+    loc = geo_resource(loc)
     if not re.fullmatch(r"geoTargetConstants/\d+", loc or ""):
         raise NovaError("invalid_location", "Use verified geoTargetConstants/<id> resources (see keyword_planner_geo_search).", 400)
     return loc
@@ -475,6 +482,7 @@ def search_campaign_operations(spec: SearchSpec, account: dict[str, Any], tag: s
     for i, (loc, neg) in enumerate([(l, False) for l in spec.locations] + [(l, True) for l in spec.excluded_locations]):
         add(f"location{i}", "campaign_criterion", {"campaign": campaign_rn, "negative": neg, "location": {"geoTargetConstant": _geo(loc)}}, ["campaign"])
     for i, lang in enumerate(spec.languages):
+        lang = f"languageConstants/{lang}" if str(lang).isdigit() else lang
         if not re.fullmatch(r"languageConstants/\d+", lang):
             raise NovaError("invalid_language", "Use languageConstants/<id>.", 400)
         add(f"language{i}", "campaign_criterion", {"campaign": campaign_rn, "language": {"languageConstant": lang}}, ["campaign"])
