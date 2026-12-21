@@ -45,6 +45,11 @@ cd ~/domains/DOMAIN/nova-ads && .../bin/nova-ads migrate         # .env in this 
 touch tmp/restart.txt                                            # restart the app after code changes
 # cron: 15 * * * * run-monitors | 5 * * * * scheduled-jobs | 30 3 * * * purge   (cd into the app folder first)
 ```
+
+**Worker limit on shared hosting.** Each Python worker opens about 19 gRPC threads for the Google Ads API. CloudLinux limits threads per account (about 100), so with LiteSpeed's default of 6 workers parallel tool calls crash with `pthread_create failed` and requests reach Google without credentials (401). Cap the workers:
+```
+cloudlinux-selector set --json --interpreter python --app-root domains/DOMAIN/nova-ads --env-vars '{"LSAPI_CHILDREN":"4"}'
+```
 MySQL: create the database and user in DirectAdmin > MySQL Management, put `DATABASE_URL=mysql+pymysql://USER:PASS@localhost/DB?charset=utf8mb4` in `.env`, run `nova-ads migrate`, restart. (SQLite in `data/` works meanwhile for a single administrator.)
 
 ## 4. First run
