@@ -38,3 +38,22 @@ def test_large_results_are_trimmed():
 def test_change_history_has_no_personal_fields():
     import inspect
     assert "user_email" not in inspect.getsource(M.account_change_history)
+
+
+def test_forecast_request_matches_googles_schema(fake, monkeypatch):
+    import datetime as dt
+
+    from google.ads.googleads.v26.services.types.keyword_plan_idea_service import GenerateKeywordForecastMetricsRequest as Req
+    from google.protobuf import json_format
+
+    from nova_ads import db as D, services as S
+    from .conftest import ACCOUNT, token_principal
+
+    sent = {}
+    monkeypatch.setattr(fake, "call", lambda svc, method, body, max_results=1000: sent.update(body) or {})
+    day = lambda n: (dt.date.today() + dt.timedelta(days=n)).isoformat()  # noqa: E731
+    with D.session_scope() as db:
+        S.keyword_forecast(db, token_principal(), ACCOUNT, [{"text": "banquet hall", "match_type": "PHRASE"}], ["2356"], "1000", "20", day(3), day(30))
+    req = json_format.ParseDict(sent, Req.pb(Req()))  # raises on a field Google does not have
+    assert list(req.campaign.geo_target_constants) == ["geoTargetConstants/2356"]
+    assert req.campaign.ad_groups[0].keywords[0].text == "banquet hall"

@@ -150,7 +150,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 |---|---|---|
 | `keyword_planner_ideas` | read | Keyword ideas from seed keywords, a URL or a whole site (Google Keyword Planner estimates: volume, competition, top-of-page bids, monthly trend, intent). |
 | `keyword_planner_historical` | read | Historical metrics (monthly searches, competition, bids, trend) for a known keyword list. |
-| `keyword_planner_forecast` | read | Forecast clicks, impressions and cost for keywords at a max CPC over a future period (Google model estimate). |
+| `keyword_planner_forecast` | read | Forecast clicks, conversions and cost for keywords at a max CPC over a future period (Google model estimate). |
 | `keyword_planner_cluster` | read | Group keywords into themes (deterministic token clustering) with intent labels; useful to plan ad groups. |
 | `keyword_planner_geo_search` | read | Find geoTargetConstants IDs for place names (needed by campaign and planner tools). |
 | `keyword_planner_to_campaign` | read | Turn keyword ideas into a suggested Search campaign structure (ad groups by theme). Returns a spec skeleton; nothing is drafted. |

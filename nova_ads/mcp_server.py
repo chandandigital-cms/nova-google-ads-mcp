@@ -523,7 +523,7 @@ def keyword_planner_historical(account_id: Acct, keywords: list[str], geo_target
     return S.keyword_historical(DB(), P(), account_id, keywords, geo_targets, language_id)
 
 
-@tool("keyword_planner_forecast", "read", "Forecast clicks, impressions and cost for keywords at a max CPC over a future period (Google model estimate).")
+@tool("keyword_planner_forecast", "read", "Forecast clicks, conversions and cost for keywords at a max CPC over a future period (Google model estimate).")
 def keyword_planner_forecast(account_id: Acct, keywords: list[dict], geo_targets: list[str], language_id: str, max_cpc: str, start: Date, end: Date) -> dict:
     return S.keyword_forecast(DB(), P(), account_id, keywords, geo_targets, language_id, max_cpc, start, end)
 

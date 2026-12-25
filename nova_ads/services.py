@@ -340,10 +340,9 @@ def keyword_forecast(db: Session, p: Principal, account_id: str, keywords: list[
         raise NovaError("invalid_dates", "Forecast periods must be in the future and ordered.", 400)
     common = _kp_common(geo, language_id)
     body = {"customerId": account.customer_id, "currencyCode": account.currency, "forecastPeriod": {"startDate": start, "endDate": end},
-            "campaign": {"keywordPlanNetwork": "GOOGLE_SEARCH", "languageConstants": [common["language"]],
-                         "geoModifiers": [{"geoTargetConstant": g} for g in geo],
+            "campaign": {"languageConstants": [common["language"]], "geoTargetConstants": common["geoTargetConstants"],
                          "biddingStrategy": {"manualCpcBiddingStrategy": {"maxCpcBidMicros": str(money_micros(max_cpc))}},
-                         "adGroups": [{"biddableKeywords": [{"keyword": {"text": k["text"], "matchType": k.get("match_type", "BROAD")}} for k in keywords[:500]]}]}}
+                         "adGroups": [{"keywords": [{"text": k["text"], "matchType": k.get("match_type", "BROAD")} for k in keywords[:500]]}]}}
     res = ads_for(db, account).call("KeywordPlanIdeaService", "generate_keyword_forecast_metrics", body)
     return {"source": "Google Keyword Planner forecast (a model estimate, not a guarantee)", "forecast": res.get("campaignForecastMetrics", res)}
 
