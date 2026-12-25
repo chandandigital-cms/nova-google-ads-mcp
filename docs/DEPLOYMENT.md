@@ -43,7 +43,9 @@ cloudlinux-selector create --json --interpreter python --version 3.13.18 --app-r
 ~/virtualenv/domains/DOMAIN/nova-ads/3.13/bin/pip install .
 cd ~/domains/DOMAIN/nova-ads && .../bin/nova-ads migrate         # .env in this folder, chmod 600
 touch tmp/restart.txt                                            # restart the app after code changes
-# cron: 15 * * * * run-monitors | 5 * * * * scheduled-jobs | 30 3 * * * purge   (cd into the app folder first)
+# cron: 15 * * * * run-monitors | 5 * * * * scheduled-jobs | 30 3 * * * purge
+# as: cd <app folder> && PYTHONPATH=. .../bin/nova-ads <command>   (without PYTHONPATH=. cron runs the older copy that `pip install .` made)
+# run-monitors only runs rules that are due: hourly rules every time, daily rules once per calendar day
 ```
 
 **Worker limit on shared hosting.** Each Python worker opens about 19 gRPC threads for the Google Ads API. CloudLinux limits threads per account (about 100), so with LiteSpeed's default of 6 workers parallel tool calls crash with `pthread_create failed` and requests reach Google without credentials (401). Cap the workers:

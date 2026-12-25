@@ -57,3 +57,27 @@ def test_forecast_request_matches_googles_schema(fake, monkeypatch):
     req = json_format.ParseDict(sent, Req.pb(Req()))  # raises on a field Google does not have
     assert list(req.campaign.geo_target_constants) == ["geoTargetConstants/2356"]
     assert req.campaign.ad_groups[0].keywords[0].text == "banquet hall"
+
+
+def test_cron_runs_only_due_rules_and_keeps_alerts_it_could_not_check(fake, monkeypatch):
+    from sqlalchemy import select
+
+    from nova_ads import analysis as A, db as D
+    from nova_ads.config import NovaError
+
+    fake.on(r"FROM campaign WHERE segments\.date", [{"campaign": {"id": "2", "name": "G", "status": "ENABLED"},
+                                                     "metrics": {"impressions": "100", "clicks": "9", "cost_micros": "90000000", "conversions": 0}}])
+    with D.session_scope() as db:
+        assert A.run_monitors(db, due_only=True)["rules"] == 8
+    with D.session_scope() as db:
+        assert A.run_monitors(db, due_only=True) == {"rules": 0}  # daily rules already ran today
+        for r in db.scalars(select(D.MonitoringRule)):
+            r.last_run_at -= 86400
+
+    def down(*a, **k):
+        raise NovaError("google_rate_limited", "quota", 429)
+    monkeypatch.setattr(fake, "search", down)
+    with D.session_scope() as db:
+        assert A.run_monitors(db, due_only=True)["rules"] == 8  # due again the next day
+        kept = db.scalars(select(D.Alert).where(D.Alert.kind == "zero_conversions")).all()
+        assert kept and all(a.resolved_at is None for a in kept)

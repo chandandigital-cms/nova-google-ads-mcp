@@ -518,13 +518,24 @@ def _evaluate(db: Session, rule: D.MonitoringRule, acct: D.AdsAccount, firing: s
                 _alert(db, rule, acct.customer_id, str(r["campaign"]["id"]), f"Low impression share in '{r['campaign'].get('name')}'", {"share": _m(r, "search_impression_share")}, firing)
 
 
-def run_monitors(db: Session, frequency: str | None = None) -> dict:
+def _due(rule: D.MonitoringRule) -> bool:
+    """Calendar days, so a daily rule runs on the first cron tick after midnight, when yesterday's figures are complete."""
+    days = {"daily": 1, "weekly": 7, "monthly": 30}.get(rule.frequency, 0)
+    return rule.last_run_at is None or (dt.date.today() - dt.date.fromtimestamp(rule.last_run_at)).days >= days
+
+
+def run_monitors(db: Session, frequency: str | None = None, due_only: bool = False) -> dict:
     """Evaluates enabled rules for every allowed account; raises/updates alerts; resolves alerts no longer firing; emails new ones.
     Never changes an account (automatic pausing is not executed here)."""
     ensure_default_rules(db)
     rules = [r for r in db.scalars(select(D.MonitoringRule).where(D.MonitoringRule.enabled.is_(True))) if frequency is None or r.frequency == frequency]
+    if due_only:
+        rules = [r for r in rules if _due(r)]
+        if not rules:
+            return {"rules": 0}
     accounts = list(db.scalars(select(D.AdsAccount).where(D.AdsAccount.allowed.is_(True), D.AdsAccount.connection_id.is_not(None))))
     firing: set[str] = set()
+    failed: set[tuple[str, str]] = set()
     errors = 0
     for conn in db.scalars(select(D.GoogleConnection).where(D.GoogleConnection.status == "error")):
         rule = next((r for r in rules if r.kind == "account_access"), None)
@@ -538,13 +549,14 @@ def run_monitors(db: Session, frequency: str | None = None) -> dict:
                 _evaluate(db, rule, acct, firing)
             except NovaError:
                 errors += 1
+                failed.add((rule.id, acct.customer_id))
         rule.last_run_at = D.now()
     db.flush()
     drafted = _auto_pause_drafts(db, rules)
     evaluated_kinds = {r.kind for r in rules}
     resolved = 0
     for a in db.scalars(select(D.Alert).where(D.Alert.resolved_at.is_(None))):
-        if a.kind in evaluated_kinds and a.dedupe_key not in firing:
+        if a.kind in evaluated_kinds and a.dedupe_key not in firing and (a.rule_id, a.account_id) not in failed:  # not checked != fixed
             a.resolved_at = D.now()
             resolved += 1
     db.flush()

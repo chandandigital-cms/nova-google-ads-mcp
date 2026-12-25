@@ -5,7 +5,7 @@
   mcp-stdio            MCP over STDIO (needs NOVA_MCP_TOKEN)
   mcp-http             MCP Streamable HTTP on 127.0.0.1:8001 (put Nginx in front)
   rotate-keys          re-seal every secret with TOKEN_ENCRYPTION_KEY after moving the old key to TOKEN_ENCRYPTION_KEY_PREVIOUS
-  run-monitors         run monitoring once (cron on shared hosting; Celery beat on a VPS)
+  run-monitors         run the monitoring rules that are due (hourly cron on shared hosting; Celery beat on a VPS)
   scheduled-jobs       run due scheduled reports/audits once (cron)
   purge                apply data retention once (cron)
   gen-secrets          print fresh random values for the .env secrets
@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "run-monitors":
         from . import analysis as A, db as D
         with D.session_scope() as s:
-            print(A.run_monitors(s))
+            print(A.run_monitors(s, due_only=True))
         return 0
     return 2
 
