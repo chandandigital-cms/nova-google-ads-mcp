@@ -621,8 +621,7 @@ def asset_campaign_operations(spec: AssetCampaignSpec, account: dict[str, Any], 
     for values, limit in ((spec.headlines, 30), (spec.descriptions, 90)):
         if any(not x.strip() or text_units(x) > limit for x in values):
             raise NovaError("invalid_creative", "Ad text exceeds its format limit or is empty.", 400)
-    for loc in spec.locations:
-        _geo(loc)
+    locations = [_geo(loc) for loc in spec.locations]
     name = f"{spec.name} [Nova {tag}]"
     add("budget", "campaign_budget", {"resourceName": budget_rn, "name": f"{name} budget", "amountMicros": str(amount), "deliveryMethod": "STANDARD", "explicitlyShared": False})
     cp: dict[str, Any] = {"resourceName": campaign_rn, "name": name, "advertisingChannelType": "MULTI_CHANNEL" if t == "APP" else t,
@@ -632,7 +631,7 @@ def asset_campaign_operations(spec: AssetCampaignSpec, account: dict[str, Any], 
         if not spec.merchant_id or not spec.merchant_id.isdigit() or not spec.feed_label or not spec.cpc_bid:
             raise NovaError("missing_feed", "Standard Shopping needs a linked Merchant ID, a feed label and a CPC bid.", 400)
         cp["manualCpc"] = {}
-        cp["shoppingSetting"] = {"merchantId": spec.merchant_id, "feedLabel": spec.feed_label, "campaignPriority": 0, "enableLocal": False}
+        cp["shoppingSetting"] = {"merchantId": spec.merchant_id, "feedLabel": spec.feed_label, "campaignPriority": 0}
     elif t == "APP":
         if not spec.app_id or not spec.app_store or not spec.target_cpa:
             raise NovaError("missing_app", "App installs need an app ID, the store and a target install cost.", 400)
@@ -650,8 +649,10 @@ def asset_campaign_operations(spec: AssetCampaignSpec, account: dict[str, Any], 
             cp["shoppingSetting"] = {"merchantId": spec.merchant_id, **({"feedLabel": spec.feed_label} if spec.feed_label else {})}
     else:
         cp["maximizeConversions"] = {"targetCpaMicros": str(money_micros(spec.target_cpa))} if spec.target_cpa else {}
+        if t == "DEMAND_GEN":
+            cp["demandGenCampaignSettings"] = {"upgradedTargeting": False}  # Google's default (true) refuses campaign-level locations
     add("campaign", "campaign", cp, ["budget"])
-    for i, loc in enumerate(spec.locations):
+    for i, loc in enumerate(locations):
         add(f"location{i}", "campaign_criterion", {"campaign": campaign_rn, "location": {"geoTargetConstant": loc}}, ["campaign"])
 
     if t == "PERFORMANCE_MAX":
@@ -722,7 +723,8 @@ def asset_campaign_operations(spec: AssetCampaignSpec, account: dict[str, Any], 
         if text_units(spec.business_name) > 25:
             raise NovaError("invalid_creative", "Business name exceeds 25 text units.", 400)
         content.update(businessName=spec.business_name, marketingImages=[{"asset": a} for a in spec.marketing_images],
-                       squareMarketingImages=[{"asset": a} for a in spec.square_images], logoImages=[{"asset": a} for a in spec.logos])
+                       squareMarketingImages=[{"asset": a} for a in spec.square_images],
+                       **{"squareLogoImages" if t == "DISPLAY" else "logoImages": [{"asset": a} for a in spec.logos]})  # Display: logoImages means 4:1
         if t == "DISPLAY":
             if not spec.long_headline or text_units(spec.long_headline) > 90:
                 raise NovaError("missing_copy", "Display needs a long headline of at most 90 text units.", 400)

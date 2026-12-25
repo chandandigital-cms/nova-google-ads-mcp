@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from . import db as D
 from .config import NovaError, get_settings
-from .core import Principal, ads_client, ads_for, google_rest, identity, resolve_account
+from .core import SCOPE_SETS, Principal, ads_client, ads_for, google_rest, identity, resolve_account
 from .gaql import bounded_gaql, date_window, gaql_string, iso_date, money_micros, numeric_id
 
 
@@ -74,7 +74,7 @@ STATIC = {
     "ad_groups": "SELECT ad_group.resource_name, ad_group.id, ad_group.name, ad_group.status, ad_group.type, ad_group.cpc_bid_micros, campaign.id, campaign.name FROM ad_group WHERE ad_group.status != 'REMOVED'",
     "labels": "SELECT label.resource_name, label.id, label.name, label.status FROM label",
     "shared_sets": "SELECT shared_set.resource_name, shared_set.id, shared_set.name, shared_set.type, shared_set.member_count, shared_set.reference_count FROM shared_set WHERE shared_set.status = 'ENABLED'",
-    "recommendations": "SELECT recommendation.resource_name, recommendation.type, recommendation.campaign, recommendation.ad_group, recommendation.dismissed, recommendation.impact.base_metrics.clicks, recommendation.impact.potential_metrics.clicks, recommendation.impact.base_metrics.conversions, recommendation.impact.potential_metrics.conversions FROM recommendation",
+    "recommendations": "SELECT recommendation.resource_name, recommendation.type, recommendation.campaign, recommendation.ad_group, recommendation.dismissed, recommendation.impact FROM recommendation",
     "experiments": "SELECT experiment.resource_name, experiment.experiment_id, experiment.name, experiment.type, experiment.status, experiment.start_date, experiment.end_date FROM experiment",
     "assets": "SELECT asset.resource_name, asset.id, asset.name, asset.type, asset.final_urls, asset.policy_summary.approval_status, asset.policy_summary.review_status, asset.text_asset.text, asset.sitelink_asset.link_text, asset.callout_asset.callout_text FROM asset",
     "asset_groups": "SELECT asset_group.resource_name, asset_group.id, asset_group.name, asset_group.status, asset_group.ad_strength, asset_group.primary_status, asset_group.primary_status_reasons, campaign.id, campaign.name FROM asset_group",
@@ -400,7 +400,7 @@ def opportunity_score(idea: dict) -> dict:
 
 
 # ------------------------------------------------------------------ GA4 / GTM / Merchant Center (read-only, separate scopes)
-def _connection_for(db: Session, p: Principal, connection_id: str | None) -> str:
+def _connection_for(db: Session, p: Principal, connection_id: str | None, product: str) -> str:
     if not p.is_admin and p.kind == "user":
         raise NovaError("forbidden", "Only administrators can use analytics connections.", 403)
     from sqlalchemy import select
@@ -408,6 +408,7 @@ def _connection_for(db: Session, p: Principal, connection_id: str | None) -> str
         conn = db.get(D.GoogleConnection, connection_id)
     else:
         conns = list(db.scalars(select(D.GoogleConnection).where(D.GoogleConnection.status == "active")))
+        conns = [c for c in conns if all(sc in (c.scopes or []) for sc in SCOPE_SETS[product])] or conns[:1]  # none granted: google_rest explains it
         if len(conns) > 1:
             raise NovaError("ambiguous_connection", "Several Google sign-ins exist; pass connection_id.", 400, [{"id": c.id, "email": c.email} for c in conns])
         conn = conns[0] if conns else None
@@ -417,7 +418,7 @@ def _connection_for(db: Session, p: Principal, connection_id: str | None) -> str
 
 
 def ga4_properties(db: Session, p: Principal, connection_id: str | None = None) -> dict:
-    cid = _connection_for(db, p, connection_id)
+    cid = _connection_for(db, p, connection_id, "ga4")
     return google_rest(db, cid, "ga4", "GET", "https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=200")
 
 
@@ -439,7 +440,7 @@ def ga4_report(db: Session, p: Principal, property_id: str, report_name: str, st
     dims, mets = GA4_REPORTS[report_name]
     body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": d} for d in dims], "metrics": [{"name": m} for m in mets],
             "limit": min(limit, 250000)}
-    res = google_rest(db, _connection_for(db, p, connection_id), "ga4", "POST", f"https://analyticsdata.googleapis.com/v1beta/properties/{pid}:runReport", body)
+    res = google_rest(db, _connection_for(db, p, connection_id, "ga4"), "ga4", "POST", f"https://analyticsdata.googleapis.com/v1beta/properties/{pid}:runReport", body)
     headers = [h["name"] for h in res.get("dimensionHeaders", [])] + [h["name"] for h in res.get("metricHeaders", [])]
     rows = [dict(zip(headers, [v.get("value") for v in r.get("dimensionValues", [])] + [v.get("value") for v in r.get("metricValues", [])])) for r in res.get("rows", [])]
     return {"source": "Google Analytics Data API", "property": pid, "report": report_name, "rows": rows, "row_count": res.get("rowCount", len(rows))}
@@ -462,7 +463,7 @@ def gtm(db: Session, p: Principal, path: str = "", connection_id: str | None = N
     if path and not re.fullmatch(r"accounts(/\d+(/containers(/\d+(/(workspaces|versions|version_headers)(/\d+(/(tags|triggers|variables|status))?)?)?)?)?)?", path):
         raise NovaError("invalid_input", "Unsupported Tag Manager path.", 400)
     url = "https://tagmanager.googleapis.com/tagmanager/v2/" + (path or "accounts")
-    return google_rest(db, _connection_for(db, p, connection_id), "gtm", "GET", url)
+    return google_rest(db, _connection_for(db, p, connection_id, "gtm"), "gtm", "GET", url)
 
 
 def merchant(db: Session, p: Principal, merchant_id: str, what: str = "products", connection_id: str | None = None, page_size: int = 250) -> dict:
@@ -473,7 +474,7 @@ def merchant(db: Session, p: Principal, merchant_id: str, what: str = "products"
     if what not in urls:
         raise NovaError("invalid_input", f"Choose from {sorted(urls)}.", 400)
     method = "POST" if what == "account_issues" else "GET"
-    res = google_rest(db, _connection_for(db, p, connection_id), "merchant", method, urls[what], {} if method == "POST" else None)
+    res = google_rest(db, _connection_for(db, p, connection_id, "merchant"), "merchant", method, urls[what], {} if method == "POST" else None)
     if what == "products":
         issues = Counter()
         for prod in res.get("products", []):
@@ -501,12 +502,13 @@ def resource_metadata(db: Session, p: Principal, account_id: str, resource: str)
     if not re.fullmatch(r"[a-z_]+", resource or ""):
         raise NovaError("invalid_resource", "Use a resource name such as campaign.", 400)
     account = resolve_account(db, p, account_id, "read")
-    q = (f"SELECT name, category, selectable, filterable, sortable, data_type, is_repeated, enum_values WHERE name LIKE {gaql_string(resource + '.%')} "
-         f"OR name LIKE 'metrics.%' OR name LIKE 'segments.%'")
-    res = ads_for(db, account).call("GoogleAdsFieldService", "search_google_ads_fields", {"query": q, "pageSize": 10000}, max_results=10000)
+    def ask(q: str) -> list[dict]:  # this service has no OR
+        return ads_for(db, account).call("GoogleAdsFieldService", "search_google_ads_fields", {"query": q, "pageSize": 10000}, max_results=10000).get("results", [])
+    res = ask(f"SELECT name, category, selectable, filterable, sortable, data_type, is_repeated, enum_values WHERE name LIKE {gaql_string(resource + '.%')}")
+    own = (ask(f"SELECT name, metrics, segments WHERE name = {gaql_string(resource)}") or [{}])[0]
     fields = [{"name": f.get("name"), "category": f.get("category"), "selectable": bool(f.get("selectable")), "filterable": bool(f.get("filterable")),
-               "sortable": bool(f.get("sortable")), "data_type": f.get("dataType"), "enum_values": f.get("enumValues")} for f in res.get("results", [])]
-    return {"resource": resource, "field_count": len(fields), "fields": fields}
+               "sortable": bool(f.get("sortable")), "data_type": f.get("dataType"), "enum_values": f.get("enumValues")} for f in res]
+    return {"resource": resource, "field_count": len(fields), "fields": fields, "metrics": own.get("metrics", []), "segments": own.get("segments", [])}
 
 
 def decimal_str(micros: int | str | None) -> str:

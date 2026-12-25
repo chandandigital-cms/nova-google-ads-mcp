@@ -94,6 +94,13 @@ _CLIENTS: dict[tuple, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 
 
+def _plain_names(v: Any) -> Any:
+    """Google's Python library renames fields that clash with Python names (type -> type_); GAQL and this app say type."""
+    if isinstance(v, dict):
+        return {k.rstrip("_"): _plain_names(x) for k, x in v.items()}
+    return [_plain_names(x) for x in v] if isinstance(v, list) else v
+
+
 class GoogleAdsApi:
     """One instance per (Google connection, login-customer-id)."""
 
@@ -141,7 +148,8 @@ class GoogleAdsApi:
     def _to_dict(message: Any, snake: bool = False) -> dict:
         from google.protobuf import json_format
         pb = type(message).pb(message) if hasattr(type(message), "pb") else message
-        return json_format.MessageToDict(pb, preserving_proto_field_name=snake)
+        out = json_format.MessageToDict(pb, preserving_proto_field_name=snake)
+        return _plain_names(out) if snake else out
 
     def _request(self, type_name: str, body: dict) -> Any:
         from google.protobuf import json_format

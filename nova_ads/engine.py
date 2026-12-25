@@ -260,6 +260,10 @@ def create_optimisation_plan(db: Session, p: Principal, account_id: str, changes
             v = o["payload"].get(key)
             if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?", v.strip()):
                 o["payload"][key] = f"{v.strip()[:10]} {clock}"  # Google: start at 00:00:00, end at 23:59:59
+        for field, key, prefix in (("location", "geoTargetConstant", "geoTargetConstants"), ("language", "languageConstant", "languageConstants")):
+            c = o["payload"].get(field)
+            if isinstance(c, dict) and str(c.get(key) or "").isdigit():
+                c[key] = f"{prefix}/{c[key]}"  # AI clients send bare IDs
         if action == "create" and o["kind"] in ("campaign", "campaign_budget"):
             raise NovaError("use_campaign_workflow", "Create campaigns and budgets with campaign_plan_create so dependent resources stay consistent.", 400)
         if action == "create" and o["kind"] in ("ad_group_ad", "ad_group_criterion") and not o["payload"].get("negative") and "status" not in o["payload"]:
@@ -417,7 +421,8 @@ def create_conversion_action_plan(db: Session, p: Principal, account_id: str, na
     payload: dict[str, Any] = {"resourceName": f"customers/{account.customer_id}/conversionActions/-1", "name": name[:100], "category": category,
                                "type": type_, "status": "ENABLED", "countingType": counting_type, "primaryForGoal": primary}
     if default_value is not None:
-        payload["valueSettings"] = {"defaultValue": float(money_micros(default_value)) / 1e6, "defaultCurrencyCode": account.currency, "alwaysUseDefaultValue": False}
+        payload["valueSettings"] = {"defaultValue": float(money_micros(default_value)) / 1e6, "defaultCurrencyCode": account.currency,
+                                    "alwaysUseDefaultValue": type_ in ("WEBSITE_CALL", "AD_CALL")}  # Google requires true for these call types
     o = P.op(id="conversion", kind="conversion_action", action="create", payload=payload, reason="Create a reviewed conversion action.",
              spending_effect="No direct spend. A primary action changes what Smart Bidding optimises for.", recovery="Set the action to HIDDEN or non-primary in a new plan.")
     return save_plan(db, p, _new(db, p, account, [o], {"source": "conversion_plan_create"}), account)

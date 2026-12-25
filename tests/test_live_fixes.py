@@ -81,3 +81,65 @@ def test_cron_runs_only_due_rules_and_keeps_alerts_it_could_not_check(fake, monk
         assert A.run_monitors(db, due_only=True)["rules"] == 8  # due again the next day
         kept = db.scalars(select(D.Alert).where(D.Alert.kind == "zero_conversions")).all()
         assert kept and all(a.resolved_at is None for a in kept)
+
+
+def test_google_type_field_keeps_its_name():
+    from google.ads.googleads.v26.services.types.google_ads_service import GoogleAdsRow
+
+    from nova_ads.ads_client import GoogleAdsApi
+
+    row = GoogleAdsRow()
+    row.ad_group_ad.ad.type_ = "RESPONSIVE_SEARCH_AD"
+    row.recommendation.type_ = "CAMPAIGN_BUDGET"
+    out = GoogleAdsApi._to_dict(row, snake=True)
+    assert out["ad_group_ad"]["ad"]["type"] == "RESPONSIVE_SEARCH_AD" and out["recommendation"]["type"] == "CAMPAIGN_BUDGET"
+
+
+def test_search_builds_valid_gaql():
+    from nova_ads.gaql import build_search_query
+    q = build_search_query(["campaign.id"], "campaign", ["campaign.status = 'PAUSED'", "campaign.id > 1"], None, 5)
+    assert q == "SELECT campaign.id FROM campaign WHERE campaign.status = 'PAUSED' AND campaign.id > 1 LIMIT 5"
+
+
+def test_analytics_uses_the_sign_in_that_granted_it(fake):
+    import pytest
+
+    from nova_ads import core, db as D, services as S
+    from nova_ads.config import NovaError
+
+    from .conftest import token_principal
+    with D.session_scope() as db:
+        assert S._connection_for(db, token_principal(), None, "ga4") == "conn-1"  # none granted it: google_rest then explains which consent is missing
+        db.add(D.GoogleConnection(id="conn-2", email="b@example.test", scopes=list(core.SCOPE_SETS["ga4"])))
+        db.flush()
+        assert S._connection_for(db, token_principal(), None, "ga4") == "conn-2"
+        db.add(D.GoogleConnection(id="conn-3", email="c@example.test", scopes=list(core.SCOPE_SETS["ga4"])))
+        db.flush()
+        with pytest.raises(NovaError):
+            S._connection_for(db, token_principal(), None, "ga4")
+
+
+def test_asset_campaign_requests_match_what_google_accepts(fake):
+    from google.ads.googleads.v26.services.types.google_ads_service import MutateGoogleAdsRequest as Req
+    from google.protobuf import json_format
+
+    from nova_ads import db as D, engine as E
+
+    from .conftest import ACCOUNT, token_principal
+    img = [f"customers/{ACCOUNT}/assets/7"]
+    spec = dict(name="T", daily_budget="1000", contains_eu_political_advertising=False, business_context={}, locations=["1007828"], final_url="https://example.com/",
+                business_name="B", headlines=["H"], descriptions=["D"], long_headline="L", marketing_images=img, square_images=img, logos=img)
+    built = {}
+    with D.session_scope() as db:
+        for t in ("DISPLAY", "DEMAND_GEN"):
+            plan = E.preview_plan(db, token_principal(), E.create_campaign_plan(db, token_principal(), ACCOUNT, {**spec, "campaign_type": t})["plan_id"])["plan"]
+            json_format.ParseDict({"customerId": ACCOUNT, "mutateOperations": E.compile_ops(plan)}, Req.pb(Req()))  # raises on a field Google does not have
+            built[t] = {o["id"]: o["payload"] for o in plan["operations"]}
+        call = E.preview_plan(db, token_principal(), E.create_conversion_action_plan(db, token_principal(), ACCOUNT, "C", "PHONE_CALL_LEAD", "AD_CALL", "100")["plan_id"])["plan"]
+        crit = E.preview_plan(db, token_principal(), E.create_optimisation_plan(db, token_principal(), ACCOUNT, [
+            {"kind": "campaign_criterion", "action": "create", "reason": "bare ids", "payload": {"campaign": f"customers/{ACCOUNT}/campaigns/1", "location": {"geo_target_constant": "1007828"}}}])["plan_id"])["plan"]
+    assert built["DISPLAY"]["location0"]["location"]["geoTargetConstant"] == "geoTargetConstants/1007828"
+    assert "squareLogoImages" in built["DISPLAY"]["ad"]["ad"]["responsiveDisplayAd"] and "logoImages" in built["DEMAND_GEN"]["ad"]["ad"]["demandGenMultiAssetAd"]
+    assert built["DEMAND_GEN"]["campaign"]["demandGenCampaignSettings"] == {"upgradedTargeting": False}
+    assert call["operations"][0]["payload"]["valueSettings"]["alwaysUseDefaultValue"] is True
+    assert crit["operations"][0]["payload"]["location"]["geoTargetConstant"] == "geoTargetConstants/1007828"

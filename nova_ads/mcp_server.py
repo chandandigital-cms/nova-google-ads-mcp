@@ -13,6 +13,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Callable, Literal
+from zoneinfo import ZoneInfo
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -209,8 +210,8 @@ def manager_account_hierarchy() -> dict:
 def account_change_history(account_id: Acct, days: int = 14, limit: int = 1000) -> dict:
     import datetime as dt
     days = max(1, min(days, 30))
-    now = dt.datetime.now(dt.timezone.utc)
-    since, until = ((now - dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S"), (now + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"))
+    now = dt.datetime.now(ZoneInfo(resolve_account(DB(), P(), account_id).timezone or "UTC"))  # Google reads these times in the account's zone
+    since, until = ((now - dt.timedelta(days=days) + dt.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S"), (now + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"))
     q = (f"SELECT change_event.change_date_time, change_event.change_resource_type, change_event.change_resource_name, change_event.client_type, "
          f"change_event.resource_change_operation, change_event.changed_fields FROM change_event "
          f"WHERE change_event.change_date_time >= '{since}' AND change_event.change_date_time <= '{until}' ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 10000))}")

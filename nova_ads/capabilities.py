@@ -29,7 +29,7 @@ _C = [
     ("auto_pause", "partial", "a rule flagged auto_pause plus the global allow_auto_pause setting only DRAFTS a pause plan; it still needs validation and (by default) approval"),
     ("landing_page_inspection", "implemented", "SSRF-safe fetch, TLS certificate, on-page checks, broken links (first 15), keyword relevance; no JavaScript rendering"),
     ("mcp_transports", "implemented", "STDIO and Streamable HTTP (stateless JSON) with hashed bearer tokens"),
-    ("mcp_oauth_authorization_server", "unavailable", "OAuth 2.1 authorization server for claude.ai / ChatGPT web connectors not yet ported; use bearer tokens"),
+    ("mcp_oauth_authorization_server", "implemented", "OAuth 2.1 sign-in and consent for claude.ai / ChatGPT web connectors; pasted bearer tokens also work"),
 ]
 
 

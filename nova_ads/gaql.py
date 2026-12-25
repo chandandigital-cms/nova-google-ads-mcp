@@ -98,7 +98,7 @@ def build_search_query(fields: list[str], resource: str, conditions: list[str] |
         raise NovaError("invalid_query", "Invalid resource name.", 400)
     q = f"SELECT {', '.join(clean(f) for f in fields)} FROM {resource}"
     if conditions:
-        q += " WHERE " + " AND ".join(f"({clean(c)})" for c in conditions)
+        q += " WHERE " + " AND ".join(clean(c) for c in conditions)  # GAQL has no parentheses around conditions
     if orderings:
         q += " ORDER BY " + ", ".join(clean(o) for o in orderings)
     if limit:
