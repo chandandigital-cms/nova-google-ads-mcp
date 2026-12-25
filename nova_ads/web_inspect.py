@@ -73,7 +73,8 @@ def check_url(raw: str, resolver: Resolver = _resolve) -> tuple[str, str, str]:
     return u.scheme, host, ips[0]
 
 
-def safe_get(url: str, resolver: Resolver = _resolve, method: str = "GET", client: httpx.Client | None = None) -> dict[str, Any]:
+def safe_get(url: str, resolver: Resolver = _resolve, method: str = "GET", client: httpx.Client | None = None,
+             max_bytes: int = MAX_BYTES) -> dict[str, Any]:
     """Fetches a URL following redirects manually, re-vetting every hop. Returns status, final URL, headers, body (capped)."""
     hops: list[dict] = []
     current = url
@@ -93,7 +94,7 @@ def safe_get(url: str, resolver: Resolver = _resolve, method: str = "GET", clien
                     if method == "GET":
                         for chunk in r.iter_bytes():
                             body += chunk
-                            if len(body) >= MAX_BYTES:
+                            if len(body) >= max_bytes:
                                 break
                     status, headers = r.status_code, dict(r.headers)
             except httpx.TimeoutException as e:
@@ -105,7 +106,7 @@ def safe_get(url: str, resolver: Resolver = _resolve, method: str = "GET", clien
             if status in (301, 302, 303, 307, 308) and headers.get("location"):
                 current = urljoin(current, headers["location"])
                 continue
-            return {"status": status, "final_url": current, "headers": headers, "body": body, "truncated": len(body) >= MAX_BYTES,
+            return {"status": status, "final_url": current, "headers": headers, "body": body, "truncated": len(body) >= max_bytes,
                     "redirects": hops[:-1], "elapsed_ms": round((time.monotonic() - started) * 1000), "vetted_ip": ip}
         raise NovaError("too_many_redirects", f"More than {MAX_REDIRECTS} redirects.", 502, hops)
     finally:

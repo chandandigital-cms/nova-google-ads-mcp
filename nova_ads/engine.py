@@ -15,6 +15,7 @@ dispatched at most once; mutations are never retried; uncertain outcomes are rec
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import re
 import uuid
@@ -28,7 +29,7 @@ from . import db as D
 from . import plans as P
 from .config import NovaError
 from .core import Principal, ads_for, require_scope, resolve_account
-from .gaql import camel_to_snake, gaql_contains, gaql_string, money_micros, numeric_id, path_get, snake_to_camel
+from .gaql import camel_to_snake, customer_id, gaql_contains, gaql_string, money_micros, numeric_id, path_get, snake_to_camel
 from .security import sign, verify_signature
 
 FINAL = ("succeeded", "partially_succeeded", "failed", "outcome_unknown", "cancelled", "rejected", "running")
@@ -78,6 +79,11 @@ def _snake_path(p: str) -> str:
 PAUSE_FIRST = ("campaign", "ad_group")
 
 
+# Google keeps these with status REMOVED after a removal, so "still found" does not mean "not removed".
+KEEPS_REMOVED = (*PAUSE_FIRST, "ad_group_ad", "ad_group_criterion", "campaign_criterion", "campaign_asset", "ad_group_asset", "customer_asset", "asset_group_asset",
+                 "shared_set", "campaign_shared_set", "label")
+
+
 def _check_paused(o: dict, res: dict) -> None:
     if o["action"] == "remove" and o["kind"] in PAUSE_FIRST and res.get("status") != "PAUSED":
         raise NovaError("pause_first", f"{o['resource_name']} is {res.get('status') or 'not paused'}. Only PAUSED campaigns and ad groups "
@@ -93,7 +99,7 @@ def fetch_current(db: Session, account: D.AdsAccount, ops: list[dict]) -> dict[s
             by_kind.setdefault(o["kind"], []).append(o)
     out: dict[str, dict] = {}
     for kind, items in by_kind.items():
-        paths = sorted({f for o in items for f in o["field_mask"]} | ({"status"} if kind in PAUSE_FIRST and any(o["action"] == "remove" for o in items) else set()))
+        paths = sorted({f for o in items for f in o["field_mask"]} | ({"status"} if kind in KEEPS_REMOVED and any(o["action"] == "remove" for o in items) else set()))
         names = sorted({o["resource_name"] for o in items})
         for i in range(0, len(names), 100):
             chunk = names[i:i + 100]
@@ -364,6 +370,93 @@ def create_removal_plan(db: Session, p: Principal, account_id: str, kind: str, r
                                                         for i, rn in enumerate(resource_names)], source="removal")
 
 
+LABEL_TARGETS = {"campaign": ("campaign_label", "campaigns"), "ad_group": ("ad_group_label", "adGroups"), "ad": ("ad_group_ad_label", "adGroupAds"),
+                 "keyword": ("ad_group_criterion_label", "adGroupCriteria")}
+
+
+def create_label_plan(db: Session, p: Principal, account_id: str, action: str, reason: str, label_id: str | None = None, name: str | None = None,
+                      color: str | None = None, description: str | None = None, target: str = "campaign", target_ids: list[str] | None = None) -> dict:
+    """Labels: create, update, remove, or attach to / detach from campaigns, ad groups, ads or keywords."""
+    base = f"customers/{customer_id(account_id)}"
+    text = {k: v for k, v in (("backgroundColor", color), ("description", description)) if v}
+    if action == "create":
+        if not name:
+            raise NovaError("invalid_input", "A new label needs a name.", 400)
+        changes = [{"kind": "label", "action": "create", "payload": {"name": name, **({"textLabel": text} if text else {})}}]
+    else:
+        label = f"{base}/labels/{numeric_id(label_id, 'label_id')}"
+        if action == "update":
+            changes = [{"kind": "label", "action": "update", "resource_name": label, "payload": {**({"name": name} if name else {}), **({"textLabel": text} if text else {})},
+                        "field_mask": (["name"] if name else []) + [f"textLabel.{k}" for k in text]}]
+        elif action == "remove":
+            changes = [{"kind": "label", "action": "remove", "resource_name": label}]
+        elif action in ("attach", "detach") and target in LABEL_TARGETS:
+            kind, coll = LABEL_TARGETS[target]
+            ids = [str(i).strip() for i in target_ids or []]
+            if not 1 <= len(ids) <= 500 or any(not re.fullmatch(r"\d+~\d+" if target in ("ad", "keyword") else r"\d+", i) for i in ids):
+                raise NovaError("invalid_input", "Send 1 to 500 target_ids: numeric IDs, or <ad group ID>~<ad or criterion ID> for ads and keywords.", 400)
+            links = P.KINDS[kind]["coll"]
+            field = snake_to_camel(kind.removesuffix("_label"))
+            changes = [{"kind": kind, "action": "create", "payload": {"label": label, field: f"{base}/{coll}/{i}"}} if action == "attach" else
+                       {"kind": kind, "action": "remove", "resource_name": f"{base}/{links}/{i}~{label_id}"} for i in ids]
+        else:
+            raise NovaError("invalid_input", f"action is create, update, remove, attach or detach; target is one of {sorted(LABEL_TARGETS)}.", 400)
+    effect = "None. Labels only organise the account."
+    return create_optimisation_plan(db, p, account_id, [{**c, "reason": reason, "spending_effect": effect} for c in changes], source="label_plan")
+
+
+def create_negative_list_plan(db: Session, p: Principal, account_id: str, action: str, reason: str, list_id: str | None = None, name: str | None = None,
+                              keywords: list[dict] | None = None, campaign_ids: list[str] | None = None, account_level: bool = False) -> dict:
+    """Shared negative keyword lists: create, fill, rename, remove, and link to campaigns or to the whole account."""
+    base = f"customers/{customer_id(account_id)}"
+    new = action == "create"
+    shared = f"{base}/sharedSets/{-1 if new else numeric_id(list_id, 'list_id')}"
+    dep = {"depends_on": ["list"]} if new else {}
+    less, more = "Blocks matching searches where the list is linked; it cannot add spend.", "Searches this list blocked can trigger ads and spend again."
+
+    def words() -> list[dict]:
+        return [{"kind": "shared_criterion", "action": "create", "spending_effect": less, **dep,
+                 "payload": {"sharedSet": shared, "keyword": P.Keyword(text=k["text"], match_type=k.get("match_type", "PHRASE")).model_dump()}} for k in keywords or []]
+
+    def links() -> list[dict]:
+        return [{"kind": "campaign_shared_set", "action": "create", "spending_effect": less, **dep,
+                 "payload": {"campaign": f"{base}/campaigns/{numeric_id(c, 'campaign_id')}", "sharedSet": shared}} for c in campaign_ids or []]
+
+    try:
+        if new:
+            if not name or (account_level and campaign_ids):
+                raise NovaError("invalid_input", "A new list needs a name; an account-level list is linked with attach_account, not to campaigns.", 400)
+            changes = [{"id": "list", "kind": "shared_set", "action": "create", "spending_effect": "None until the list is linked.", "payload": {
+                "resourceName": shared, "name": name, "type": "ACCOUNT_LEVEL_NEGATIVE_KEYWORDS" if account_level else "NEGATIVE_KEYWORDS"}}, *words(), *links()]
+        elif action == "add_keywords":
+            changes = words()
+        elif action == "rename":
+            changes = [{"kind": "shared_set", "action": "update", "resource_name": shared, "field_mask": ["name"], "payload": {"name": name or ""}, "spending_effect": "None."}]
+        elif action == "remove":
+            changes = [{"kind": "shared_set", "action": "remove", "resource_name": shared, "spending_effect": more}]
+        elif action == "attach":
+            changes = links()
+        elif action == "detach":
+            changes = [{"kind": "campaign_shared_set", "action": "remove", "spending_effect": more,
+                        "resource_name": f"{base}/campaignSharedSets/{numeric_id(c, 'campaign_id')}~{list_id}"} for c in campaign_ids or []]
+        elif action == "attach_account":
+            changes = [{"kind": "customer_negative_criterion", "action": "create", "spending_effect": less, "payload": {"negativeKeywordList": {"sharedSet": shared}}}]
+        elif action == "detach_account":
+            account = resolve_account(db, p, account_id, "draft")
+            rows = ads_for(db, account).search(account.customer_id, "SELECT customer_negative_criterion.resource_name FROM customer_negative_criterion WHERE "
+                                               f"customer_negative_criterion.negative_keyword_list.shared_set = {gaql_string(shared)} LIMIT 5", 5).rows
+            if not rows:
+                raise NovaError("resource_missing", "This list is not linked to the account.", 404)
+            changes = [{"kind": "customer_negative_criterion", "action": "remove", "spending_effect": more, "resource_name": r["customer_negative_criterion"]["resource_name"]} for r in rows]
+        else:
+            raise NovaError("invalid_input", "action is create, add_keywords, rename, remove, attach, detach, attach_account or detach_account.", 400)
+    except (ValidationError, KeyError) as e:
+        raise NovaError("invalid_input", "Each keyword needs text (1-80 characters) and match_type EXACT, PHRASE or BROAD.", 400) from e
+    if not changes:
+        raise NovaError("invalid_input", f"{action} needs {'keywords' if action == 'add_keywords' else 'campaign_ids'}.", 400)
+    return create_optimisation_plan(db, p, account_id, [{**c, "reason": reason} for c in changes], source="negative_list_plan")
+
+
 def create_ad_group_plan(db: Session, p: Principal, account_id: str, campaign_id: str, group: dict) -> dict:
     account = resolve_account(db, p, account_id, "draft")
     cid = numeric_id(campaign_id, "campaign_id")
@@ -385,6 +478,17 @@ def create_ad_group_plan(db: Session, p: Principal, account_id: str, campaign_id
     return save_plan(db, p, _new(db, p, account, ops, {"source": "ad_group_plan_create", "campaign_id": cid}), account)
 
 
+def _with_image_data(a: dict) -> dict:
+    """An image given by URL is downloaded through the SSRF-safe fetcher and checked like an upload."""
+    if a.get("kind") not in ("image", "logo") or a.get("data_base64") or not a.get("url"):
+        return a
+    from .web_inspect import safe_get
+    r = safe_get(a["url"], max_bytes=P.MAX_IMAGE_BYTES + 1)
+    if r["status"] != 200:
+        raise NovaError("invalid_image", f"The image URL answered with status {r['status']}.", 400)
+    return {**a, "data_base64": base64.b64encode(r["body"]).decode()}
+
+
 def create_asset_plan(db: Session, p: Principal, account_id: str, assets: list[dict], link_level: str = "campaign",
                       link_resource: str | None = None) -> dict:
     """Creates extension/creative assets and links them at account, campaign or ad group level."""
@@ -398,16 +502,22 @@ def create_asset_plan(db: Session, p: Principal, account_id: str, assets: list[d
         raise NovaError("invalid_input", "Send 1 to 50 assets.", 400)
     ops: list[dict] = []
     for i, a in enumerate(assets):
-        payload, field = P.extension_asset(a.get("kind", ""), a, account.currency or "USD")
-        rn = f"{base}/assets/{-1000 - i}"
-        ops.append(P.op(id=f"asset{i}", kind="asset", action="create", payload={"resourceName": rn, **payload}, reason=a.get("reason") or "Add a reviewed asset.",
+        existing = str(a.get("asset_id") or "")
+        if existing:
+            if link_level == "none":
+                raise NovaError("invalid_input", "asset_id links an existing asset: choose a customer, campaign or ad_group link_level.", 400)
+            rn, field = f"{base}/assets/{numeric_id(existing, 'asset_id')}", P.asset_field_type(a.get("kind", ""), a)
+        else:
+            payload, field = P.extension_asset(a.get("kind", ""), _with_image_data(a), account.currency or "USD")
+            rn = f"{base}/assets/{-1000 - i}"
+            ops.append(P.op(id=f"asset{i}", kind="asset", action="create", payload={"resourceName": rn, **payload}, reason=a.get("reason") or "Add a reviewed asset.",
                         spending_effect="None by itself; linked assets can change ad appearance and click-through.", recovery="Unlink the asset in a new plan."))
         if link_level != "none":
             kind = {"customer": "customer_asset", "campaign": "campaign_asset", "ad_group": "ad_group_asset"}[link_level]
             lp: dict[str, Any] = {"asset": rn, "fieldType": field}
             if link_level != "customer":
                 lp[snake_to_camel(link_level)] = link_resource
-            ops.append(P.op(id=f"asset{i}link", kind=kind, action="create", payload=lp, depends_on=[f"asset{i}"], reason="Link the asset.",
+            ops.append(P.op(id=f"asset{i}link", kind=kind, action="create", payload=lp, depends_on=[] if existing else [f"asset{i}"], reason="Link the asset.",
                             spending_effect="Can change ad appearance and click-through.", recovery="Remove the link in a new plan."))
     return save_plan(db, p, _new(db, p, account, ops, {"source": "asset_plan_create"}), account)
 
@@ -595,9 +705,17 @@ def _approval(db: Session, row: D.ChangePlan) -> D.ChangeApproval | None:
                                                     D.ChangeApproval.plan_hash == row.plan_hash).order_by(D.ChangeApproval.decided_at.desc()))
 
 
+def _without_image_data(o: dict) -> dict:
+    img = o["payload"].get("imageAsset")
+    if not img:
+        return o
+    return {**o, "payload": {**o["payload"], "imageAsset": {**img, "data": f"(image, {len(img.get('data', '')) * 3 // 4096} KB)"}}}
+
+
 def preview_plan(db: Session, p: Principal, plan_id: str) -> dict:
     row, plan, _ = load_plan(db, p, plan_id, "read")
     appr = _approval(db, row)
+    plan = {**plan, "operations": [_without_image_data(o) for o in plan["operations"]]}
     return {"status": row.status, "plan": plan, "plan_hash": row.plan_hash, "validated_at": row.validated_at, "validation": row.validation_json,
             "needs_human_approval": needs_approval(db, plan), "approved": bool(appr), "approved_at": appr.decided_at if appr else None,
             "dashboard_url": f"/plans/{plan_id}", "warnings": ["Money already spent cannot be recovered.",

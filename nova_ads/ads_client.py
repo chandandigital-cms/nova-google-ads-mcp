@@ -80,6 +80,9 @@ def map_google_failure(failure: dict | None, *, status: int = 400, validate_only
         message = f"{message} Google says: {d['message']}" + (f" (field: {d['field_path']})" if d.get("field_path") else "")
         if d.get("field_path", "").endswith(".location") and "UNKNOWN" in d.get("code", ""):
             message += " This location cannot be targeted as sent: pick a City, Region or Country ID from keyword_planner_geo_search."
+        if "assetLinkError.UNSUPPORTED_FIELD_TYPE" in d.get("code", ""):
+            message += (" If this is an image for Search ads, the account is probably not eligible yet: Google asks for an account at least 60 days old, a good "
+                        "policy history, an active campaign with active text ads, and Search spend in the last 30 days.")
     if not details and fallback_message:
         details = [{"message": fallback_message[:300]}]
     return NovaError(code, message, http, details or None, request_id)

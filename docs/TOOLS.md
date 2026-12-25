@@ -1,6 +1,6 @@
 # MCP tool catalogue
 
-Generated from the code (92 tools). Permission: **read** = reads only; **draft** = creates a change plan (Google only sees `validate_only`); **apply** = executes an approved plan.
+Generated from the code (100 tools). Permission: **read** = reads only; **draft** = creates a change plan (Google only sees `validate_only`); **apply** = executes an approved plan.
 No tool can approve plans, manage tokens, users, credentials or security settings. Administrators can disable any tool or namespace in Dashboard > MCP Tools.
 
 ## account
@@ -9,7 +9,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 |---|---|---|
 | `account_list` | read | List Google Ads accounts this connection may use, with currency, timezone and manager path. |
 | `account_get` | read | Verify one account live from Google (name, currency, timezone, status) and return its stored settings. |
-| `account_change_history` | read | Google Ads change events (who changed what, when) for the last N days (max 30, Google's limit). Raw old/new payloads are withheld. |
+| `account_change_history` | read | Google Ads change events (what changed, when and through which client: UI, API, Editor...) for the last N days (max 30, Google's limit). User emails and raw old/new payloads are withheld. |
 | `account_diagnostics` | read | Connection, access and configuration diagnostics for one account (auto-tagging, conversion tracking ID, status). |
 | `account_overview` | read | Account-level performance for a date range with CTR, CPC, CPA and ROAS. |
 | `account_labels` | read | Labels defined in the account. |
@@ -21,6 +21,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | `ad_group_list` | read | Ad groups with status, type and bids. |
 | `ad_group_plan_create` | draft | Draft a new Search ad group (keywords + one responsive search ad) in an existing Search campaign. Everything starts PAUSED. |
 | `ad_group_plan_update` | draft | Draft ad group updates (name, status, CPC/CPM bids, target CPA/ROAS, tracking). |
+| `ad_group_plan_remove` | draft | Draft REMOVING ad groups (with their ads and keywords). Permanent: a removed ad group can never be enabled again. Only ad groups that are already PAUSED qualify, and the plan always needs administrator approval in the dashboard. Prefer pausing. |
 
 ## ads
 
@@ -45,6 +46,10 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 |---|---|---|
 | `analytics_ga4_properties` | read | GA4 accounts and properties visible to a Google sign-in that granted Analytics access. |
 | `analytics_ga4_report` | read | GA4 report: traffic, acquisition, landing_pages, events, key_events or google_ads_campaigns. |
+| `analytics_ga4_property` | read | GA4 property settings: details, google_ads_links, key_events, annotations or custom_definitions (custom dimensions and metrics). |
+| `analytics_ga4_custom_report` | read | Any GA4 report: choose dimensions and metrics by API name (e.g. sessionSource, sessions), with optional Data API dimension_filter, metric_filter and order_bys. For attribution send conversion_spec {conversion_actions: [...], attribution_model: DATA_DRIVEN\|LAST_CLICK}. |
+| `analytics_ga4_realtime` | read | GA4 realtime: activity in the last 30 minutes. Realtime dimensions (country, city, deviceCategory, eventName, unifiedScreenName) and metrics (activeUsers, eventCount, keyEvents, screenPageViews). |
+| `analytics_ga4_funnel` | read | GA4 funnel: users per step and drop-off. steps: [{name, event}] or [{name, filter_expression}]. Optional breakdown and next_action dimension names. (Google marks this API as alpha.) |
 | `analytics_ads_vs_ga4` | read | Compare Google Ads clicks/conversions with GA4 sessions/key events per campaign. |
 
 ## asset
@@ -53,7 +58,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 |---|---|---|
 | `asset_list` | read | Assets with type, text, URLs and approval status. |
 | `asset_performance` | read | Campaign-level asset performance for a date range. |
-| `asset_plan_create` | draft | Draft creating assets and linking them at customer, campaign or ad_group level. kinds: sitelink, callout, structured_snippet, call, price, promotion, business_name, youtube_video, image, logo (image/logo: data_base64, PNG/JPEG/GIF up to 5 MB, signature and size checked). |
+| `asset_plan_create` | draft | Draft creating assets and linking them at customer, campaign or ad_group level. kinds: sitelink, callout, structured_snippet, call, price, promotion, business_name, youtube_video, image, logo. Image for Search ads: {kind: image, name, url} (public https PNG/JPEG/GIF up to 5 MB) or data_base64; square 1:1 from 300x300 or landscape 1.91:1 from 600x314. To link an asset that already exists send {kind, asset_id}. Search images need an eligible account (60+ days old, active Search ads with recent spend). |
 | `asset_plan_unlink` | draft | Draft removing asset links (campaign_asset, ad_group_asset, customer_asset, asset_group_asset). Irreversible; needs approval. |
 | `asset_duplicates` | read | Find duplicate text assets (same text, several asset IDs). |
 
@@ -91,10 +96,11 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | Tool | Permission | What it does |
 |---|---|---|
 | `campaign_list` | read | Campaigns with status, type, bidding strategy, budget and tracking settings. |
-| `campaign_plan_create` | draft | Draft a new campaign (PAUSED unless launch: true). spec.campaign_type: SEARCH (default), DISPLAY, SHOPPING, PERFORMANCE_MAX, DEMAND_GEN or APP. Money as decimal strings. Images/videos must already exist as assets (use asset_plan_create to upload). Performance Max is two steps (text assets first). |
+| `campaign_plan_create` | draft | Draft a new campaign (PAUSED unless launch: true). spec.campaign_type: SEARCH (default), DISPLAY, SHOPPING, PERFORMANCE_MAX, DEMAND_GEN or APP. Money as decimal strings. Images/videos must already exist as assets (use asset_plan_create to upload). Performance Max is two steps (text assets first). SEARCH spec (required *): name*, daily_budget*, contains_eu_political_advertising*, business_context* (object), groups* [{name, keywords [{text, match_type EXACT\|PHRASE\|BROAD}], headlines (3-15, max 30 chars), descriptions (2-4, max 90), final_url, cpc_bid}], bidding MANUAL_CPC\|MAXIMIZE_CLICKS\|MAXIMIZE_CONVERSIONS\|MAXIMIZE_CONVERSION_VALUE\|TARGET_IMPRESSION_SHARE, target_cpa, target_roas, cpc_bid_ceiling, start_date/end_date YYYY-MM-DD, locations/excluded_locations [geo IDs], languages [IDs, 1000 = English], proximities [{radius_km, latitude+longitude or address{country_code, city_name...}}], negative_keywords, schedules, devices, sitelinks [{link_text, final_url}], callouts, launch. Other types: campaign_type, name, daily_budget, locations*, final_url, business_name, headlines, descriptions, long_headline, marketing_images, square_images, logos, videos (asset resource names), target_cpa/target_roas. Load skill_get google-ads-create first. |
 | `campaign_plan_duplicate` | draft | Draft a NEW paused copy of a Search campaign. Lists what is not copied. |
 | `campaign_plan_status` | draft | Draft pausing or enabling campaigns, ad groups, ads, keywords, asset groups or asset links. |
 | `campaign_plan_update` | draft | Draft campaign setting updates with an exact field mask (name, networks, dates, tracking template, final URL suffix, URL parameters, bidding targets, portfolio strategy, budget link). |
+| `campaign_plan_remove` | draft | Draft REMOVING campaigns. Permanent: Google can never enable a removed campaign again (history stays in reports). Only campaigns that are already PAUSED qualify, and the plan always needs administrator approval in the dashboard. Prefer pausing. |
 
 ## change_plan
 
@@ -140,7 +146,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | `keyword_plan_add` | draft | Draft adding keywords (EXACT/PHRASE/BROAD) to an ad group. New keywords start PAUSED unless status is set. |
 | `keyword_plan_update` | draft | Draft keyword status, bid or final URL changes (ad_group_criterion resource names). |
 | `keyword_plan_negative` | draft | Draft a campaign or ad-group negative keyword. Requires evidence from search_term_report: dataset_id, search_term, match_type, scope.resource_name, business_relevance and overblocking_review (10+ chars each). |
-| `keyword_plan_remove` | draft | Draft REMOVING keywords or negatives (irreversible; always needs administrator approval). |
+| `keyword_plan_remove` | draft | Draft REMOVING keywords or negatives (irreversible; needs administrator approval when approvals are required). |
 | `keyword_quality_report` | read | Quality Score analysis: score, expected CTR, ad relevance, landing page experience and impression share for spending keywords. |
 | `keyword_issues` | read | Duplicate keywords, high-spend zero-conversion keywords and cannibalisation (the same search term served by several ad groups). |
 
@@ -154,6 +160,12 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | `keyword_planner_cluster` | read | Group keywords into themes (deterministic token clustering) with intent labels; useful to plan ad groups. |
 | `keyword_planner_geo_search` | read | Find geoTargetConstants IDs for place names (needed by campaign and planner tools). |
 | `keyword_planner_to_campaign` | read | Turn keyword ideas into a suggested Search campaign structure (ad groups by theme). Returns a spec skeleton; nothing is drafted. |
+
+## label
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `label_plan` | draft | Draft label changes. action: create (name, color '#RRGGBB', description), update or remove (label_id), attach or detach (label_id, target campaign\|ad_group\|ad\|keyword, target_ids; ads and keywords as <ad group ID>~<ID>). List labels with account_labels. |
 
 ## landing_page
 
@@ -172,6 +184,12 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | Tool | Permission | What it does |
 |---|---|---|
 | `monitoring_rules` | read | Configured monitoring rules (kind, thresholds, frequency, severity). Rules are edited in the dashboard. |
+
+## negative
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `negative_list_plan` | draft | Draft shared negative keyword list changes. action: create (name, keywords [{text, match_type}], campaign_ids; or account_level: true), add_keywords, rename, remove, attach or detach (campaign_ids), attach_account or detach_account (account-level lists). See lists with reporting_report shared_sets and their words with negative_list_keywords; remove single words with keyword_plan_remove kind shared_criterion. Check first that no word blocks searches the business wants. |
 
 ## optimisation
 
@@ -204,7 +222,7 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | Tool | Permission | What it does |
 |---|---|---|
 | `reporting_campaign_performance` | read | Campaign performance (cost in micros plus derived CTR/CPC/CPA/ROAS) for account-local ISO dates. |
-| `reporting_report` | read | Named report: account, campaign, ad_group, ad, keyword, search_term, device, geographic, age, gender, hourly, day_of_week, daily, weekly, monthly, network, conversion_action, impression_share, landing_page, asset, asset_group, performance_max, shopping_product, video, budget; or configuration snapshots: campaigns, ad_groups, conversion_actions, conversion_goals, bidding_strategies, labels, shared_sets, assets, asset_groups, asset_group_signals, listing_groups, policy, negative_keywords, audiences, targeting, recommendations, experiments. |
+| `reporting_report` | read | Named report: account, campaign, ad_group, ad, keyword, search_term, device, geographic, age, gender, hourly, day_of_week, daily, weekly, monthly, network, conversion_action, impression_share, landing_page, asset, asset_group, performance_max, shopping_product, video, budget; or configuration snapshots: campaigns, ad_groups, conversion_actions, conversion_goals, bidding_strategies, labels, shared_sets, negative_list_keywords, assets, asset_groups, asset_group_signals, listing_groups, policy, negative_keywords, audiences, targeting, recommendations, experiments. |
 | `reporting_compare_periods` | read | Compare a period with the previous period, year over year, month over month or week over week (or a custom range). |
 | `reporting_trend` | read | Daily cost and conversion series with a descriptive linear trend. |
 | `reporting_gaql_query` | read | Run a read-only GAQL query (validated: resource allowlist, no personal data, bounded LIMIT, configurable row cap). |
@@ -225,6 +243,12 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 | `shopping_product_report` | read | Product-level Shopping/PMax performance (item, title, brand, category) and brand/category roll-ups. |
 | `shopping_merchant_read` | read | Merchant Center (separate Content API scope): products with item issues, account issues or data sources. |
 
+## skill
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `skill_get` | read | Built-in expert playbooks and checklists for Google Ads and YouTube Ads. Call without a name to list them. Before an audit, review or optimisation load 'google-ads' (Search, Shopping, PMax, Demand Gen) or 'youtube-ads' (video), 'google-ads-optimize' before optimising, 'google-ads-create' before building campaigns or ads, and follow it. |
+
 ## targeting
 
 | Tool | Permission | What it does |
@@ -238,11 +262,3 @@ No tool can approve plans, manage tokens, users, credentials or security setting
 |---|---|---|
 | `tracking_audit_website` | read | Audit a public page's Google tracking (GTM, GA4, Ads tags, duplicates, Consent Mode) against the account's conversion setup. Page source only: does not prove tags fire. |
 | `tracking_gtm_read` | read | Read Google Tag Manager: accounts, containers, workspaces, tags, triggers, variables, versions, workspace status (path like accounts/1/containers/2/workspaces/3/tags). Read-only. |
-
-## skill
-
-| Tool | Permission | What it does |
-|---|---|---|
-| `skill_get` | read | Built-in Google Ads and YouTube Ads playbooks and checklists (audit, optimise, create). Without `skill` it lists them. |
-
-Prompts: `google_ads_audit`, `google_ads_optimize`, `google_ads_create_campaign`, `youtube_ads_audit`.

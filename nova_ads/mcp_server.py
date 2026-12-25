@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from . import analysis as A, db as D, engine as E, services as S, web_inspect as W
 from .config import NovaError, get_settings
 from .core import Principal, discover_accounts, identity, refresh_identity, resolve_account, visible_accounts
-from .gaql import build_search_query, customer_id, date_window, validate_gaql
+from .gaql import build_search_query, customer_id, date_window, iso_date, validate_gaql
 from .security import sha256_hex
 
 INSTRUCTIONS = (
@@ -248,7 +248,7 @@ def reporting_campaign_performance(account_id: Acct, start: Date, end: Date, lim
     return S.report(DB(), P(), account_id, "campaign", start, end, limit)
 
 
-@tool("reporting_report", "read", "Named report: account, campaign, ad_group, ad, keyword, search_term, device, geographic, age, gender, hourly, day_of_week, daily, weekly, monthly, network, conversion_action, impression_share, landing_page, asset, asset_group, performance_max, shopping_product, video, budget; or configuration snapshots: campaigns, ad_groups, conversion_actions, conversion_goals, bidding_strategies, labels, shared_sets, assets, asset_groups, asset_group_signals, listing_groups, policy, negative_keywords, audiences, targeting, recommendations, experiments.")
+@tool("reporting_report", "read", "Named report: account, campaign, ad_group, ad, keyword, search_term, device, geographic, age, gender, hourly, day_of_week, daily, weekly, monthly, network, conversion_action, impression_share, landing_page, asset, asset_group, performance_max, shopping_product, video, budget; or configuration snapshots: campaigns, ad_groups, conversion_actions, conversion_goals, bidding_strategies, labels, shared_sets, negative_list_keywords, assets, asset_groups, asset_group_signals, listing_groups, policy, negative_keywords, audiences, targeting, recommendations, experiments.")
 def reporting_report(account_id: Acct, report: str, start: Date | None = None, end: Date | None = None, limit: int | None = None) -> dict:
     return S.report(DB(), P(), account_id, report, start, end, limit)
 
@@ -561,7 +561,9 @@ def asset_performance(account_id: Acct, start: Date, end: Date) -> dict:
     return S.report(DB(), P(), account_id, "asset", start, end)
 
 
-@tool("asset_plan_create", "draft", "Draft creating assets and linking them at customer, campaign or ad_group level. kinds: sitelink, callout, structured_snippet, call, price, promotion, business_name, youtube_video, image, logo (image/logo: data_base64, PNG/JPEG/GIF up to 5 MB, signature and size checked).")
+@tool("asset_plan_create", "draft", "Draft creating assets and linking them at customer, campaign or ad_group level. kinds: sitelink, callout, structured_snippet, call, price, promotion, business_name, youtube_video, image, logo. "
+      "Image for Search ads: {kind: image, name, url} (public https PNG/JPEG/GIF up to 5 MB) or data_base64; square 1:1 from 300x300 or landscape 1.91:1 from 600x314. "
+      "To link an asset that already exists send {kind, asset_id}. Search images need an eligible account (60+ days old, active Search ads with recent spend).")
 def asset_plan_create(account_id: Acct, assets: list[dict], link_level: Literal["customer", "campaign", "ad_group", "none"] = "campaign", link_resource: str | None = None) -> dict:
     return E.create_asset_plan(DB(), P(), account_id, assets, link_level, link_resource)
 
@@ -581,6 +583,22 @@ def asset_duplicates(account_id: Acct) -> dict:
         if text:
             seen.setdefault(f"{a.get('type')}:{text.lower()}", []).append(a["resource_name"])
     return {"duplicates": [{"key": k, "assets": v} for k, v in seen.items() if len(v) > 1]}
+
+
+# ================================================================== label_* / negative_list_*
+@tool("label_plan", "draft", "Draft label changes. action: create (name, color '#RRGGBB', description), update or remove (label_id), attach or detach (label_id, target campaign|ad_group|ad|keyword, "
+      "target_ids; ads and keywords as <ad group ID>~<ID>). List labels with account_labels.")
+def label_plan(account_id: Acct, action: Literal["create", "update", "remove", "attach", "detach"], reason: str, label_id: str | None = None, name: str | None = None,
+               color: str | None = None, description: str | None = None, target: Literal["campaign", "ad_group", "ad", "keyword"] = "campaign", target_ids: list[str] | None = None) -> dict:
+    return E.create_label_plan(DB(), P(), account_id, action, reason, label_id, name, color, description, target, target_ids)
+
+
+@tool("negative_list_plan", "draft", "Draft shared negative keyword list changes. action: create (name, keywords [{text, match_type}], campaign_ids; or account_level: true), add_keywords, rename, remove, "
+      "attach or detach (campaign_ids), attach_account or detach_account (account-level lists). See lists with reporting_report shared_sets and their words with negative_list_keywords; "
+      "remove single words with keyword_plan_remove kind shared_criterion. Check first that no word blocks searches the business wants.")
+def negative_list_plan(account_id: Acct, action: Literal["create", "add_keywords", "rename", "remove", "attach", "detach", "attach_account", "detach_account"], reason: str,
+                       list_id: str | None = None, name: str | None = None, keywords: list[dict] | None = None, campaign_ids: list[str] | None = None, account_level: bool = False) -> dict:
+    return E.create_negative_list_plan(DB(), P(), account_id, action, reason, list_id, name, keywords, campaign_ids, account_level)
 
 
 # ================================================================== budget_* / bidding_*
@@ -653,6 +671,40 @@ def analytics_ga4_properties(connection_id: str | None = None) -> dict:
 @tool("analytics_ga4_report", "read", "GA4 report: traffic, acquisition, landing_pages, events, key_events or google_ads_campaigns.")
 def analytics_ga4_report(property_id: str, report: str, start: Date, end: Date, connection_id: str | None = None) -> dict:
     return S.ga4_report(DB(), P(), property_id, report, start, end, connection_id)
+
+
+@tool("analytics_ga4_property", "read", "GA4 property settings: details, google_ads_links, key_events, annotations or custom_definitions (custom dimensions and metrics).")
+def analytics_ga4_property(property_id: str, what: Literal["details", "google_ads_links", "key_events", "annotations", "custom_definitions"] = "details", connection_id: str | None = None) -> dict:
+    return S.ga4_property(DB(), P(), property_id, what, connection_id)
+
+
+@tool("analytics_ga4_custom_report", "read", "Any GA4 report: choose dimensions and metrics by API name (e.g. sessionSource, sessions), with optional Data API dimension_filter, metric_filter and order_bys. "
+      "For attribution send conversion_spec {conversion_actions: [...], attribution_model: DATA_DRIVEN|LAST_CLICK}.")
+def analytics_ga4_custom_report(property_id: str, dimensions: list[str], metrics: list[str], start: Date, end: Date, dimension_filter: dict | None = None, metric_filter: dict | None = None,
+                                order_bys: list[dict] | None = None, limit: int = 1000, offset: int = 0, currency_code: str | None = None, conversion_spec: dict | None = None,
+                                connection_id: str | None = None) -> dict:
+    return S.ga4_run(DB(), P(), property_id, "runReport", {
+        "dateRanges": [{"startDate": iso_date(start).isoformat(), "endDate": iso_date(end).isoformat()}], "dimensions": dimensions, "metrics": metrics, "dimensionFilter": dimension_filter,
+        "metricFilter": metric_filter, "orderBys": order_bys, "limit": max(1, min(limit, 10000)), "offset": max(0, offset), "currencyCode": currency_code, "conversionSpec": conversion_spec}, connection_id)
+
+
+@tool("analytics_ga4_realtime", "read", "GA4 realtime: activity in the last 30 minutes. Realtime dimensions (country, city, deviceCategory, eventName, unifiedScreenName) and metrics (activeUsers, eventCount, keyEvents, screenPageViews).")
+def analytics_ga4_realtime(property_id: str, dimensions: list[str] | None = None, metrics: list[str] | None = None, dimension_filter: dict | None = None, metric_filter: dict | None = None,
+                           order_bys: list[dict] | None = None, minute_ranges: list[dict] | None = None, limit: int = 1000, connection_id: str | None = None) -> dict:
+    return S.ga4_run(DB(), P(), property_id, "runRealtimeReport", {"dimensions": dimensions, "metrics": metrics or ["activeUsers"], "dimensionFilter": dimension_filter, "metricFilter": metric_filter,
+                                                                    "orderBys": order_bys, "minuteRanges": minute_ranges, "limit": max(1, min(limit, 10000))}, connection_id)
+
+
+@tool("analytics_ga4_funnel", "read", "GA4 funnel: users per step and drop-off. steps: [{name, event}] or [{name, filter_expression}]. Optional breakdown and next_action dimension names. (Google marks this API as alpha.)")
+def analytics_ga4_funnel(property_id: str, steps: list[dict], start: Date, end: Date, breakdown: str | None = None, next_action: str | None = None, open_funnel: bool = False,
+                         connection_id: str | None = None) -> dict:
+    if not steps or any(not (s.get("event") or s.get("filter_expression")) for s in steps):
+        raise NovaError("invalid_input", "Each funnel step needs an event or a filter_expression.", 400)
+    return S.ga4_run(DB(), P(), property_id, "runFunnelReport", {
+        "dateRanges": [{"startDate": iso_date(start).isoformat(), "endDate": iso_date(end).isoformat()}],
+        "funnel": {"isOpenFunnel": open_funnel, "steps": [{"name": s.get("name") or f"Step {i + 1}", "filterExpression": s.get("filter_expression") or {"funnelEventFilter": {"eventName": s["event"]}}}
+                                                         for i, s in enumerate(steps)]},
+        "funnelBreakdown": {"breakdownDimension": {"name": breakdown}} if breakdown else None, "funnelNextAction": {"nextActionDimension": {"name": next_action}} if next_action else None}, connection_id)
 
 
 @tool("analytics_ads_vs_ga4", "read", "Compare Google Ads clicks/conversions with GA4 sessions/key events per campaign.")

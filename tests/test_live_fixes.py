@@ -143,3 +143,77 @@ def test_asset_campaign_requests_match_what_google_accepts(fake):
     assert built["DEMAND_GEN"]["campaign"]["demandGenCampaignSettings"] == {"upgradedTargeting": False}
     assert call["operations"][0]["payload"]["valueSettings"]["alwaysUseDefaultValue"] is True
     assert crit["operations"][0]["payload"]["location"]["geoTargetConstant"] == "geoTargetConstants/1007828"
+
+
+def test_images_by_url_and_existing_asset(fake, monkeypatch):
+    import struct
+
+    import pytest
+
+    from nova_ads import db as D, engine as E, web_inspect as W
+    from nova_ads.config import NovaError
+
+    from .conftest import ACCOUNT, token_principal
+    png = lambda w, h: b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", w, h) + b"\0" * 20  # noqa: E731
+    pages = {"https://x.test/ok.png": (200, png(1200, 628)), "https://x.test/tall.png": (200, png(600, 900)), "https://x.test/gone.png": (404, b"")}
+    monkeypatch.setattr(W, "safe_get", lambda url, **k: dict(zip(("status", "body"), pages[url])))
+    camp = f"customers/{ACCOUNT}/campaigns/1"
+    with D.session_scope() as db:
+        new = E.create_asset_plan(db, token_principal(), ACCOUNT, [{"kind": "image", "name": "n", "url": "https://x.test/ok.png"}], "campaign", camp)
+        ops = E.preview_plan(db, token_principal(), new["plan_id"])["plan"]["operations"]
+        assert ops[1]["payload"]["fieldType"] == "AD_IMAGE" and ops[0]["payload"]["imageAsset"]["data"].startswith("(image,")  # no base64 in the AI's context
+        assert D.ChangePlan and db.get(D.ChangePlan, new["plan_id"]).plan_json["operations"][0]["payload"]["imageAsset"]["data"].startswith("iVBOR")
+        old = E.create_asset_plan(db, token_principal(), ACCOUNT, [{"kind": "image", "asset_id": "77"}], "campaign", camp)
+        assert E.preview_plan(db, token_principal(), old["plan_id"])["plan"]["operations"][0]["payload"]["asset"].endswith("/assets/77") and old["operation_count"] == 1
+        for bad in ("tall", "gone"):
+            with pytest.raises(NovaError):
+                E.create_asset_plan(db, token_principal(), ACCOUNT, [{"kind": "image", "url": f"https://x.test/{bad}.png"}], "campaign", camp)
+
+
+def test_labels_and_negative_lists(fake):
+    import pytest
+
+    from nova_ads import db as D, engine as E
+    from nova_ads.config import NovaError
+
+    from .conftest import ACCOUNT, token_principal
+    base, p = f"customers/{ACCOUNT}", token_principal()
+    link = f"{base}/campaignSharedSets/5~9"
+    fake.put("campaign_shared_set", link, status="ENABLED")
+    with D.session_scope() as db:
+        ops = lambda out: E.preview_plan(db, p, out["plan_id"])["plan"]["operations"]  # noqa: E731
+        o = ops(E.create_negative_list_plan(db, p, ACCOUNT, "create", "why not", name="L", keywords=[{"text": "free"}], campaign_ids=["5"]))
+        assert [x["kind"] for x in o] == ["shared_set", "shared_criterion", "campaign_shared_set"] and o[1]["payload"]["keyword"] == {"text": "free", "matchType": "PHRASE"}
+        o = ops(E.create_label_plan(db, p, ACCOUNT, "attach", "why not", label_id="3", target="keyword", target_ids=["5~6"]))
+        assert o[0]["payload"] == {"label": f"{base}/labels/3", "adGroupCriterion": f"{base}/adGroupCriteria/5~6"}
+        for bad in (dict(action="attach", label_id="3", target="ad", target_ids=["5"]), dict(action="create"), dict(action="attach", label_id="3")):
+            with pytest.raises(NovaError):
+                E.create_label_plan(db, p, ACCOUNT, reason="why not", **bad)
+        with pytest.raises(NovaError):
+            E.create_negative_list_plan(db, p, ACCOUNT, "attach", "why not", list_id="9")
+        plan = E.create_negative_list_plan(db, p, ACCOUNT, "detach", "why not", list_id="9", campaign_ids=["5"])
+        row, body, account = E.load_plan(db, p, plan["plan_id"], "read")
+        fake.state[link]["status"] = "REMOVED"  # Google still returns removed links
+        assert E.verify(db, account, body, [None])[0]["status"] == "succeeded"
+
+
+def test_ga4_tools_build_official_requests(fake, monkeypatch):
+    from nova_ads import db as D, services as S
+
+    from .conftest import token_principal
+    seen = []
+
+    def rest(db, conn, product, method, url, body=None, http=None):
+        seen.append((method, url.split("googleapis.com/")[1], body))
+        return {"googleAdsLinks": [{"customerId": "1", "creatorEmailAddress": "a@example.test"}], "dimensionHeaders": [{"name": "country"}], "metricHeaders": [{"name": "activeUsers"}],
+                "rows": [{"dimensionValues": [{"value": "India"}], "metricValues": [{"value": "4"}]}]}
+    monkeypatch.setattr(S, "google_rest", rest)
+    with D.session_scope() as db:
+        p = token_principal()
+        assert "creatorEmailAddress" not in str(S.ga4_property(db, p, "12", "google_ads_links"))
+        out = S.ga4_run(db, p, "12", "runRealtimeReport", {"dimensions": ["country"], "metrics": ["activeUsers"], "dimensionFilter": {"filter": {"field_name": "country", "string_filter": {"value": "India"}}}})
+        assert out["rows"] == [{"country": "India", "activeUsers": "4"}]
+        S.ga4_run(db, p, "12", "runReport", {"dimensions": ["country"], "metrics": ["sessions"], "conversionSpec": {"attribution_model": "LAST_CLICK"}})
+    assert seen[0][1] == "v1beta/properties/12/googleAdsLinks?pageSize=200"
+    assert seen[1][1] == "v1beta/properties/12:runRealtimeReport" and seen[1][2]["dimensionFilter"] == {"filter": {"fieldName": "country", "stringFilter": {"value": "India"}}}
+    assert seen[2][1].startswith("v1alpha/") and seen[2][2]["conversionSpec"] == {"attributionModel": "LAST_CLICK"}

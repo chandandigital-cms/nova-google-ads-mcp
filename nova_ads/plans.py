@@ -56,12 +56,15 @@ KINDS: dict[str, dict[str, Any]] = {
         "valueSettings.defaultCurrencyCode", "clickThroughLookbackWindowDays", "viewThroughLookbackWindowDays", "category"]},
     "bidding_strategy": {"op": "biddingStrategyOperation", "coll": "biddingStrategies", "updatable": [
         "name", "targetCpa.targetCpaMicros", "targetRoas.targetRoas", "targetSpend.cpcBidCeilingMicros"]},
-    "shared_set": {"op": "sharedSetOperation", "coll": "sharedSets", "updatable": ["name"]},
+    "shared_set": {"op": "sharedSetOperation", "coll": "sharedSets", "removable": True, "updatable": ["name"]},
     "shared_criterion": {"op": "sharedCriterionOperation", "coll": "sharedCriteria", "removable": True, "updatable": []},
     "campaign_shared_set": {"op": "campaignSharedSetOperation", "coll": "campaignSharedSets", "removable": True, "updatable": []},
-    "label": {"op": "labelOperation", "coll": "labels", "updatable": ["name", "textLabel.description", "textLabel.backgroundColor"]},
+    "customer_negative_criterion": {"op": "customerNegativeCriterionOperation", "coll": "customerNegativeCriteria", "removable": True, "updatable": []},
+    "label": {"op": "labelOperation", "coll": "labels", "removable": True, "updatable": ["name", "textLabel.description", "textLabel.backgroundColor"]},
     "campaign_label": {"op": "campaignLabelOperation", "coll": "campaignLabels", "removable": True, "updatable": []},
     "ad_group_label": {"op": "adGroupLabelOperation", "coll": "adGroupLabels", "removable": True, "updatable": []},
+    "ad_group_ad_label": {"op": "adGroupAdLabelOperation", "coll": "adGroupAdLabels", "removable": True, "updatable": []},
+    "ad_group_criterion_label": {"op": "adGroupCriterionLabelOperation", "coll": "adGroupCriterionLabels", "removable": True, "updatable": []},
     # Not a mutate operation: RecommendationService apply/dismiss (see engine.py).
     "recommendation": {"op": "recommendationOperation", "coll": "recommendations", "updatable": []},
 }
@@ -804,7 +807,13 @@ def image_asset_payload(name: str, data_b64: str, field_type: str) -> dict:
             raise NovaError("invalid_image", f"{field_type} needs at least {mw}x{mh} pixels; this image is {w}x{h}.", 400)
         if ratio and abs(w / h - ratio) > 0.02 * ratio:
             raise NovaError("invalid_image", f"{field_type} needs an aspect ratio of {ratio}:1; this image is {w}x{h}.", 400)
+    if field_type == "AD_IMAGE" and not ((abs(w / h - 1) <= 0.02 and w >= 300) or (abs(w / h - 1.91) <= 0.04 and w >= 600)):
+        raise NovaError("invalid_image", f"A Search image must be square (1:1, at least 300x300) or landscape (1.91:1, at least 600x314); this image is {w}x{h}.", 400)
     return {"name": name[:128], "type": "IMAGE", "imageAsset": {"data": data_b64}, "_checked": {"mime": mime, "width": w, "height": h, "bytes": len(data)}}
+
+
+def asset_field_type(kind: str, a: dict[str, Any]) -> str:
+    return a.get("field_type") or {"image": "AD_IMAGE", "logo": "BUSINESS_LOGO"}.get(kind, kind.upper())
 
 
 def extension_asset(kind: str, a: dict[str, Any], currency: str) -> tuple[dict, str]:
@@ -853,7 +862,7 @@ def extension_asset(kind: str, a: dict[str, Any], currency: str) -> tuple[dict, 
             raise NovaError("invalid_asset", "Use an 11-character YouTube video ID.", 400)
         return {"youtubeVideoAsset": {"youtubeVideoId": a["video_id"]}}, "YOUTUBE_VIDEO"
     if kind in ("image", "logo"):
-        field = a.get("field_type") or ("BUSINESS_LOGO" if kind == "logo" else "AD_IMAGE")
+        field = asset_field_type(kind, a)
         payload = image_asset_payload(a.get("name", kind), a["data_base64"], field)
         payload.pop("_checked")
         return payload, field

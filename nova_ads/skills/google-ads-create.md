@@ -28,7 +28,8 @@ not be said. Never invent testimonials, prices, certifications, urgency or resul
 - Load `copy-frameworks` and `google-creative-specs`. Check current limits from the official sources they name.
 - Responsive search ads: many distinct headlines and descriptions (benefit, proof, offer, call to action, keyword
   relevance), not cosmetic rewrites. Pin only when needed.
-- Add assets: sitelinks, callouts, structured snippets, call, image and logo with `asset_plan_create`.
+- Add assets: sitelinks, callouts, structured snippets, call, image and logo with `asset_plan_create`. Search images: send a public
+  image `url` or an existing `asset_id` (square 1:1 or landscape 1.91:1, up to 20 per campaign).
 - Separate verified facts, claims the user approved, and creative ideas to test.
 
 ## 5. Draft
@@ -38,6 +39,7 @@ not be said. Never invent testimonials, prices, certifications, urgency or resul
 | Search ad group with keywords and an RSA | `ad_group_plan_create` |
 | More RSAs | `ads_plan_create_rsa` |
 | More keywords | `keyword_plan_add` |
+| Shared negative keyword list | `negative_list_plan` |
 | Assets | `asset_plan_create` |
 | Copy of a working campaign | `campaign_plan_duplicate` |
 

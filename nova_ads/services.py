@@ -74,6 +74,7 @@ STATIC = {
     "ad_groups": "SELECT ad_group.resource_name, ad_group.id, ad_group.name, ad_group.status, ad_group.type, ad_group.cpc_bid_micros, campaign.id, campaign.name FROM ad_group WHERE ad_group.status != 'REMOVED'",
     "labels": "SELECT label.resource_name, label.id, label.name, label.status FROM label",
     "shared_sets": "SELECT shared_set.resource_name, shared_set.id, shared_set.name, shared_set.type, shared_set.member_count, shared_set.reference_count FROM shared_set WHERE shared_set.status = 'ENABLED'",
+    "negative_list_keywords": "SELECT shared_set.id, shared_set.name, shared_criterion.resource_name, shared_criterion.keyword.text, shared_criterion.keyword.match_type FROM shared_criterion WHERE shared_criterion.type = 'KEYWORD' AND shared_set.status = 'ENABLED'",
     "recommendations": "SELECT recommendation.resource_name, recommendation.type, recommendation.campaign, recommendation.ad_group, recommendation.dismissed, recommendation.impact FROM recommendation",
     "experiments": "SELECT experiment.resource_name, experiment.experiment_id, experiment.name, experiment.type, experiment.status, experiment.start_date, experiment.end_date FROM experiment",
     "assets": "SELECT asset.resource_name, asset.id, asset.name, asset.type, asset.final_urls, asset.policy_summary.approval_status, asset.policy_summary.review_status, asset.text_asset.text, asset.sitelink_asset.link_text, asset.callout_asset.callout_text FROM asset",
@@ -441,9 +442,49 @@ def ga4_report(db: Session, p: Principal, property_id: str, report_name: str, st
     body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": d} for d in dims], "metrics": [{"name": m} for m in mets],
             "limit": min(limit, 250000)}
     res = google_rest(db, _connection_for(db, p, connection_id, "ga4"), "ga4", "POST", f"https://analyticsdata.googleapis.com/v1beta/properties/{pid}:runReport", body)
-    headers = [h["name"] for h in res.get("dimensionHeaders", [])] + [h["name"] for h in res.get("metricHeaders", [])]
-    rows = [dict(zip(headers, [v.get("value") for v in r.get("dimensionValues", [])] + [v.get("value") for v in r.get("metricValues", [])])) for r in res.get("rows", [])]
+    rows = _ga4_rows(res)
     return {"source": "Google Analytics Data API", "property": pid, "report": report_name, "rows": rows, "row_count": res.get("rowCount", len(rows))}
+
+
+def _ga4_rows(res: dict) -> list[dict]:
+    headers = [h["name"] for h in res.get("dimensionHeaders", [])] + [h["name"] for h in res.get("metricHeaders", [])]
+    return [dict(zip(headers, [v.get("value") for v in r.get("dimensionValues", [])] + [v.get("value") for v in r.get("metricValues", [])])) for r in res.get("rows", [])]
+
+
+GA4_PROPERTY = {"details": ("v1beta", ""), "google_ads_links": ("v1beta", "/googleAdsLinks?pageSize=200"), "key_events": ("v1beta", "/keyEvents?pageSize=200"),
+                "annotations": ("v1alpha", "/reportingDataAnnotations?pageSize=200"), "custom_definitions": None}
+
+
+def ga4_property(db: Session, p: Principal, property_id: str, what: str, connection_id: str | None = None) -> dict:
+    """Property settings the official google-analytics-mcp reads: details, Google Ads links, key events, annotations, custom dimensions and metrics."""
+    if what not in GA4_PROPERTY:
+        raise NovaError("invalid_input", f"Choose from {sorted(GA4_PROPERTY)}.", 400)
+    pid, conn = numeric_id(property_id, "property_id"), _connection_for(db, p, connection_id, "ga4")
+    if what == "custom_definitions":
+        meta = google_rest(db, conn, "ga4", "GET", f"https://analyticsdata.googleapis.com/v1beta/properties/{pid}/metadata")
+        return {"property": pid, **{k: [x for x in meta.get(k, []) if x.get("customDefinition")] for k in ("dimensions", "metrics")}}
+    version, path = GA4_PROPERTY[what]
+    res = google_rest(db, conn, "ga4", "GET", f"https://analyticsadmin.googleapis.com/{version}/properties/{pid}{path}")
+    for link in res.get("googleAdsLinks", []):
+        link.pop("creatorEmailAddress", None)  # personal data is never returned to AI callers
+    return {"property": pid, "what": what, **res}
+
+
+def ga4_run(db: Session, p: Principal, property_id: str, method: str, body: dict, connection_id: str | None = None) -> dict:
+    """Free-form GA4 reports: runReport, runRealtimeReport, runFunnelReport. Accepts snake_case or camelCase filters, as AI clients send both."""
+    from .plans import camel_keys
+    pid = numeric_id(property_id, "property_id")
+    for k in ("dimensions", "metrics"):
+        if k in body:
+            body[k] = [{"name": n} for n in body[k] or []]
+    body = camel_keys({k: v for k, v in body.items() if v not in (None, [], {})})
+    alpha = method == "runFunnelReport" or "conversionSpec" in body
+    res = google_rest(db, _connection_for(db, p, connection_id, "ga4"), "ga4", "POST",
+                      f"https://analyticsdata.googleapis.com/{'v1alpha' if alpha else 'v1beta'}/properties/{pid}:{method}", body)
+    if method == "runFunnelReport":
+        return {"source": "Google Analytics Data API", "property": pid, "rows": _ga4_rows(res.get("funnelTable") or {}), "visualization": _ga4_rows(res.get("funnelVisualization") or {})}
+    rows = _ga4_rows(res)
+    return {"source": "Google Analytics Data API", "property": pid, "rows": rows, "row_count": res.get("rowCount", len(rows)), "totals": _ga4_rows({**res, "rows": res.get("totals", [])})}
 
 
 def ads_vs_ga4(db: Session, p: Principal, account_id: str, property_id: str, start: str, end: str, connection_id: str | None = None) -> dict:
