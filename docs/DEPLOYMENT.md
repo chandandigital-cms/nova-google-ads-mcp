@@ -56,7 +56,7 @@ MySQL: create the database and user in DirectAdmin > MySQL Management, put `DATA
 
 ## 4. First run
 1. Open `https://YOUR-DOMAIN/setup`, enter `ADMIN_SETUP_SECRET`, create the administrator (12+ character password).
-2. Sign in → **Security → Set up MFA** (required for approvals, token creation and security settings).
+2. Sign in → **Security → Turn MFA on or off** (optional, recommended: without it a stolen password is enough to approve plans, create tokens and change security settings).
 3. **Google Connections → Connect** (tick Google Ads, plus GA4/GTM/Merchant if wanted) → accounts are discovered automatically.
 4. **Google Ads Accounts**: switch *AI access allowed* on for the accounts AI may use; optionally set a per-account daily budget cap.
 5. **Security**: review emergency stop, approval requirement (on by default), global budget cap, max budget increase per plan (50% default).
@@ -71,7 +71,7 @@ Endpoint: `https://YOUR-DOMAIN/mcp` (Streamable HTTP), header `Authorization: Be
 - **claude.ai / ChatGPT web connectors** require an OAuth authorization server, **not yet implemented** in this edition (see STATUS.md).
 
 ## 6. Using it day to day
-- AI drafts a plan (`campaign_plan_create`, `budget_plan_change`, ...) → runs `change_plan_validate` → **Plans** shows every operation with before/after values, spending effect and recovery → approve by typing APPROVE (MFA session) → the AI (with `apply`) or you (*Execute now*) runs it → execution report and verification appear on the plan page.
+- AI drafts a plan (`campaign_plan_create`, `budget_plan_change`, ...) → runs `change_plan_validate` → **Plans** shows every operation with before/after values, spending effect and recovery → approve by typing APPROVE → the AI (with `apply`) or you (*Execute now*) runs it → execution report and verification appear on the plan page.
 - `outcome_unknown` means Google may or may not have applied it: press *Reconcile*; never re-run blindly.
 - **Emergency stop** (Security) blocks every execution immediately.
 
@@ -91,7 +91,7 @@ Endpoint: `https://YOUR-DOMAIN/mcp` (Streamable HTTP), header `Authorization: Be
 | `credentials_expired` | Refresh token revoked/expired (Testing-mode consent expires after 7 days): reconnect Google |
 | `account_inaccessible` | User lost access or needs a manager route: run discovery again |
 | `stale_plan` | Something changed in Google Ads after drafting: draft again |
-| `approval_required` / `mfa_required` | Approve in the dashboard with an MFA-verified session |
+| `approval_required` / `mfa_required` | Approve in the dashboard; if MFA is on for your user, sign in with your code |
 | MCP 401 | Token missing, expired or revoked; check AI Access |
 | MCP 421/403 host errors | `PUBLIC_ORIGIN` must match the public host exactly |
 | No alerts | Celery worker/beat not running, or no account has AI access allowed |

@@ -781,7 +781,7 @@ def validate_plan(db: Session, p: Principal, plan_id: str) -> dict:
 
 # ------------------------------------------------------------------ human decisions (dashboard only)
 def decide_plan(db: Session, user: Principal, plan_id: str, decision: str, plan_hash: str, comment: str = "") -> dict:
-    """Approve or reject. Only an administrator user (never an MCP token) can call this; the web layer also requires CSRF + MFA."""
+    """Approve or reject. Only an administrator user (never an MCP token) can call this; the web layer also requires CSRF, and MFA for users who turned it on."""
     if user.kind != "user" or not user.is_admin:
         raise NovaError("forbidden", "Only an administrator signed in to the dashboard can approve or reject plans.", 403)
     row, plan, _ = load_plan(db, user, plan_id, "read")

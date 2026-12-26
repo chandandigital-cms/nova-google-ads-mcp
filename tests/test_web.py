@@ -1,4 +1,4 @@
-"""Dashboard: setup, login, CSRF, origin checks, bearer refusal, MFA gating for approvals, security headers, BOLA for users."""
+"""Dashboard: setup, login, CSRF, origin checks, bearer refusal, optional MFA, security headers, BOLA for users."""
 from __future__ import annotations
 
 import re
@@ -66,25 +66,36 @@ def test_csrf_required(client):
     assert r.status_code == 403
 
 
-def test_approval_requires_mfa_then_works(client, fake):
+def test_approval_works_without_mfa(client, fake):
     csrf = setup_and_login(client)
     with D.session_scope() as db:
         pid = E.create_campaign_plan(db, token_principal(), ACCOUNT, search_spec())["plan_id"]
         h = E.validate_plan(db, token_principal(), pid)["plan_hash"]
-    r = client.post(f"/plans/{pid}/decide", data={"csrf": csrf, "decision": "approved", "plan_hash": h, "confirm": "APPROVE"}, headers=ORIGIN)
-    assert r.status_code == 403 and "MFA" in r.text
-    # enrol MFA
-    client.get("/mfa")
-    with D.session_scope() as db:
-        u = db.scalar(select(D.User))
-        secret = unseal(u.totp_sealed, f"totp:{u.id}")
-    assert client.post("/mfa", data={"csrf": csrf, "code": pyotp.TOTP(secret).now()}, headers=ORIGIN, follow_redirects=False).status_code == 303
     r = client.post(f"/plans/{pid}/decide", data={"csrf": csrf, "decision": "approved", "plan_hash": h, "confirm": "nope"}, headers=ORIGIN)
     assert r.status_code == 400  # must type APPROVE
     r = client.post(f"/plans/{pid}/decide", data={"csrf": csrf, "decision": "approved", "plan_hash": h, "confirm": "APPROVE"}, headers=ORIGIN, follow_redirects=False)
     assert r.status_code == 303
     with D.session_scope() as db:
         assert db.get(D.ChangePlan, pid).status == "approved"
+
+
+def test_mfa_is_optional_but_enforced_once_enabled(client):
+    csrf = setup_and_login(client)
+    save = lambda: client.post("/security", data={"csrf": csrf}, headers=ORIGIN, follow_redirects=False).status_code  # noqa: E731
+    assert save() == 303
+    client.get("/mfa")
+    with D.session_scope() as db:
+        u = db.scalar(select(D.User))
+        code = pyotp.TOTP(unseal(u.totp_sealed, f"totp:{u.id}")).now
+    assert client.post("/mfa", data={"csrf": csrf, "code": code()}, headers=ORIGIN, follow_redirects=False).status_code == 303
+    assert save() == 303
+    with D.session_scope() as db:  # a session that never passed MFA, e.g. another browser signed in before it was turned on
+        db.scalar(select(D.WebSession)).mfa_passed = False
+    assert save() == 403
+    assert client.post("/mfa/off", data={"csrf": csrf, "code": "nope"}, headers=ORIGIN).status_code == 400
+    assert save() == 403
+    assert client.post("/mfa/off", data={"csrf": csrf, "code": code()}, headers=ORIGIN, follow_redirects=False).status_code == 303
+    assert save() == 303
 
 
 def test_pages_render(client):

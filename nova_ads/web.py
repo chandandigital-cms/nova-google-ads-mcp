@@ -1,6 +1,6 @@
 """Administrator dashboard (FastAPI, server-rendered Jinja, no third-party JavaScript, strict CSP).
 
-Security: argon2id passwords, optional TOTP MFA (required for approvals and security settings), login rate limits,
+Security: argon2id passwords, optional TOTP MFA (users who turn it on must pass it), login rate limits,
 DB-backed sessions (HttpOnly, SameSite=Strict, Secure in production), CSRF token + Origin check on every POST,
 role and account-level permissions checked on the server for every request, output auto-escaped.
 Bearer tokens are never accepted here: AI clients cannot reach any dashboard route.
@@ -195,8 +195,8 @@ async def form(request: Request, ctx: Ctx) -> dict[str, Any]:
 def require_admin(ctx: Ctx, mfa: bool = False) -> None:
     if not ctx.p.is_admin:
         raise NovaError("forbidden", "Administrator role required.", 403)
-    if mfa and not (ctx.user.mfa_enabled and ctx.session.mfa_passed):
-        raise NovaError("mfa_required", "Enable MFA (Security > MFA) and sign in with your code to perform this action.", 403)
+    if mfa and ctx.user.mfa_enabled and not ctx.session.mfa_passed:
+        raise NovaError("mfa_required", "MFA is on for your user. Sign out, then sign in with your code to perform this action.", 403)
 
 
 def guarded(admin: bool = False, mfa: bool = False):
@@ -348,7 +348,9 @@ async def logout(request: Request, ctx: Ctx):
 @guarded()
 async def mfa_page(request: Request, ctx: Ctx):
     if ctx.user.mfa_enabled:
-        return page(request, ctx, "MFA", [{"type": "alert", "level": "ok", "text": "MFA is enabled for your user."}])
+        return page(request, ctx, "MFA", [
+            {"type": "alert", "level": "ok", "text": "MFA is enabled for your user."},
+            {"type": "form", "action": "/mfa/off", "submit": "Turn off MFA", "fields": [{"name": "code", "label": "Current MFA code", "type": "text", "autocomplete": "one-time-code"}]}])
     secret = new_totp_secret()
     ctx.user.totp_sealed = seal(secret, f"totp:{ctx.user.id}")
     return page(request, ctx, "Enable MFA", [
@@ -368,6 +370,19 @@ async def mfa_confirm(request: Request, ctx: Ctx):
     return RedirectResponse("/", 303)
 
 
+@app.post("/mfa/off")
+@guarded()
+async def mfa_off(request: Request, ctx: Ctx):
+    f = await form(request, ctx)
+    rate_limit(ctx.db, f"mfa_off:{ctx.user.id}", 10)
+    ctx.db.commit()  # a wrong code rolls back; the attempt must still count
+    if not ctx.user.mfa_enabled or not verify_totp(unseal(ctx.user.totp_sealed, f"totp:{ctx.user.id}"), str(f.get("code", ""))):
+        raise NovaError("bad_mfa", "That code did not match. MFA is unchanged.", 400)
+    ctx.user.mfa_enabled, ctx.user.totp_sealed, ctx.session.mfa_passed = False, None, False
+    D.audit(ctx.db, "user", ctx.user.email, "mfa_disabled")
+    return RedirectResponse("/mfa", 303)
+
+
 # ------------------------------------------------------------------ overview
 @app.get("/", response_class=HTMLResponse)
 @guarded()
@@ -380,7 +395,7 @@ async def overview(request: Request, ctx: Ctx):
     if problems:
         blocks.append({"type": "alert", "level": "error", "text": "Configuration problems: " + "; ".join(problems)})
     if not ctx.user.mfa_enabled and ctx.p.is_admin:
-        blocks.append({"type": "alert", "level": "warn", "text": "MFA is off for your user. Plan approval and security settings require it: open /mfa."})
+        blocks.append({"type": "alert", "level": "warn", "text": "MFA is off for your user. It is optional but recommended: open /mfa."})
     count = lambda q: db.scalar(select(func.count()).select_from(D.ChangePlan if q is None else q[0]).where(*(q[1:] if q else ()))) or 0  # noqa: E731
     usage = D.usage_today(db)
     days = [(dt.date.today() - dt.timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
@@ -1120,10 +1135,10 @@ async def security(request: Request, ctx: Ctx):
         else:
             fields.append({"name": name, "label": label, "type": "text", "value": (S.decimal_str(v) if kind == "money" and v else (v if v is not None else ""))})
     return page(request, ctx, "Security Settings", [
-        {"type": "text", "text": "Changes here need MFA. Every change is written to the audit log."},
+        {"type": "text", "text": "Every change is written to the audit log."},
         {"type": "form", "action": "/security", "submit": "Save", "fields": fields},
         {"type": "kv", "title": "Your MFA", "items": {"Enabled": ctx.user.mfa_enabled, "This session verified": ctx.session.mfa_passed}},
-        {"type": "link", "href": "/mfa", "text": "Set up MFA"},
+        {"type": "link", "href": "/mfa", "text": "Turn MFA on or off"},
         {"type": "kv", "title": "Secrets (values are never shown)", "items": {n: ("set" if getattr(get_settings(), n) else "MISSING") for n in
                                                                                 ("token_encryption_key", "token_encryption_key_previous", "plan_signing_key", "session_secret", "google_client_id", "google_client_secret")}}])
 
