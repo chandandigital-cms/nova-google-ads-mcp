@@ -5,7 +5,7 @@
 |---|---|---|---|
 | Administrator | email + argon2id password (+ optional TOTP) | everything in the dashboard; approve/reject/execute plans, tokens, users, security settings | - |
 | Analyst / viewer user | password (+ optional TOTP) | read (and draft) only on accounts granted in Users | approve, settings, tokens, other accounts |
-| AI client (MCP) | bearer token (SHA-256 stored, shown once), scopes `read` / `draft` / `apply`, optional account list | read; draft and validate plans; execute **approved** plans with `apply` | approve, see non-allowed accounts, any dashboard route, tokens, settings |
+| AI client (MCP) | bearer token (SHA-256 stored, shown once), scopes `read` / `draft` / `apply`, optional account list (a limited token cannot read GA4, Tag Manager or Merchant Center) | read; draft and validate plans; execute **approved** plans with `apply` | approve, see non-allowed accounts, any dashboard route, tokens, settings |
 | Server operator | shell + `.env` | everything | - (root of trust) |
 
 ## Change safety (propose -> validate -> approve -> execute)

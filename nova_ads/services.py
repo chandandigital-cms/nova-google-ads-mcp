@@ -404,6 +404,8 @@ def opportunity_score(idea: dict) -> dict:
 def _connection_for(db: Session, p: Principal, connection_id: str | None, product: str) -> str:
     if not p.is_admin and p.kind == "user":
         raise NovaError("forbidden", "Only administrators can use analytics connections.", 403)
+    if p.accounts is not None:  # properties, containers and merchants do not map to ad accounts, so the limit cannot be checked
+        raise NovaError("forbidden", "This credential is limited to certain ad accounts, so it cannot read GA4, Tag Manager or Merchant Center.", 403)
     from sqlalchemy import select
     if connection_id:
         conn = db.get(D.GoogleConnection, connection_id)

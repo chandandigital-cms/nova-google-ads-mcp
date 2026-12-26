@@ -8,6 +8,7 @@ Bearer tokens are never accepted here: AI clients cannot reach any dashboard rou
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -124,6 +125,7 @@ async def security_headers(request: Request, call_next: Callable) -> Response:
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
         "Permissions-Policy": "camera=(), microphone=(), geolocation=()", "Cache-Control": "no-store",
         "Cross-Origin-Opener-Policy": "same-origin",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",  # do not also block crawlers in robots.txt: they must read this header
     })
     if get_settings().is_production:
         resp.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
@@ -146,9 +148,34 @@ def _error_blocks(request: Request, e: NovaError) -> list[dict]:
 
 
 # ------------------------------------------------------------------ helpers
+# https://www.cloudflare.com/ips/
+CLOUDFLARE = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 "
+    "104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32").split()]
+
+
+def _client_ip(request: Request) -> str:
+    """Reads X-Forwarded-For from the right: visitors can invent the left part, only our own proxies append on the right.
+    Skips local proxies and one Cloudflare hop."""
+    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()] + [request.client.host if request.client else "?"]
+    cloudflare = False
+    for hop in reversed(hops):
+        try:
+            ip = ipaddress.ip_address(hop)
+        except ValueError:
+            return hop
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_private:
+            continue
+        if not cloudflare and any(ip in n for n in CLOUDFLARE):
+            cloudflare = True
+            continue
+        return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))  # one IPv6 user owns a whole /64
+    return hops[-1]
+
+
 def _ip_hash(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return sha256_hex("ip:" + (fwd or (request.client.host if request.client else "?")))[:32]
+    return sha256_hex("ip:" + _client_ip(request))[:32]
 
 
 def rate_limit(db: Session, key: str, limit: int, window: int = 900) -> None:
@@ -298,6 +325,9 @@ async def setup(request: Request):
     return RedirectResponse("/login", 303)
 
 
+_NO_USER_HASH = hash_password(random_token(32))
+
+
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request):
     with D.session_scope() as db:
@@ -315,9 +345,13 @@ async def login(request: Request):
     f = await request.form()
     with D.session_scope() as db:
         rate_limit(db, "login:" + _ip_hash(request), 10)
-        rate_limit(db, "login:global", 100)
+        # A place that signed in before skips the shared limit, so an attacker cannot use it up to lock the administrator out.
+        if not db.scalar(select(D.AuditLog.id).where(D.AuditLog.action == "login", D.AuditLog.outcome == "ok", D.AuditLog.ip_hash == _ip_hash(request),
+                                                     D.AuditLog.ts > D.now() - 30 * 86400).limit(1)):
+            rate_limit(db, "login:global", 100)
         user = db.scalar(select(D.User).where(D.User.email == str(f.get("email", "")).strip().lower()))
-        ok = user is not None and user.status == "active" and verify_password(user.password_hash, str(f.get("password", "")))
+        # Unknown emails do the same work, so response time does not reveal which emails exist.
+        ok = verify_password(user.password_hash if user else _NO_USER_HASH, str(f.get("password", ""))) and user is not None and user.status == "active"
         if not ok:
             if user is not None:
                 user.failed_logins += 1
@@ -335,6 +369,7 @@ async def login(request: Request):
         db.add(D.WebSession(id_hash=sha256_hex(tok), user_id=user.id, csrf=random_token(24), mfa_passed=mfa_passed,
                             expires_at=D.now() + SESSION_HOURS * 3600, ip_hash=_ip_hash(request)))
         user.failed_logins, user.last_login_at = 0, D.now()
+        db.execute(delete(D.RateLimit).where(D.RateLimit.key == "login:" + _ip_hash(request)))  # only failed attempts count
         D.audit(db, "user", user.email, "login", ip_hash=_ip_hash(request))
     resp = RedirectResponse(safe_next(f.get("next")), 303)
     resp.set_cookie(COOKIE, tok, httponly=True, secure=get_settings().is_production, samesite="lax", max_age=SESSION_HOURS * 3600, path="/")
@@ -349,6 +384,37 @@ async def logout(request: Request, ctx: Ctx):
     resp = RedirectResponse("/login", 303)
     resp.delete_cookie(COOKIE, path="/")
     return resp
+
+
+def _end_other_sessions(ctx: Ctx) -> None:
+    ctx.db.execute(delete(D.WebSession).where(D.WebSession.user_id == ctx.user.id, D.WebSession.id_hash != ctx.session.id_hash))
+
+
+@app.get("/password", response_class=HTMLResponse)
+@guarded()
+async def password_page(request: Request, ctx: Ctx):
+    return page(request, ctx, "Change password", [
+        {"type": "text", "text": "Use at least 12 characters. Every other browser signed in with your user is signed out."},
+        {"type": "form", "action": "/password", "submit": "Change password", "fields": [
+            {"name": "current", "label": "Current password", "type": "password", "autocomplete": "current-password"},
+            {"name": "new", "label": "New password", "type": "password", "autocomplete": "new-password"},
+            {"name": "repeat", "label": "New password again", "type": "password", "autocomplete": "new-password"}]}])
+
+
+@app.post("/password")
+@guarded()
+async def password_change(request: Request, ctx: Ctx):
+    f = await form(request, ctx)
+    rate_limit(ctx.db, f"password:{ctx.user.id}", 10)
+    ctx.db.commit()  # a wrong password rolls back; the attempt must still count
+    if not verify_password(ctx.user.password_hash, str(f.get("current", ""))):
+        raise NovaError("bad_credentials", "The current password is wrong. Nothing was changed.", 400)
+    if f.get("new") != f.get("repeat"):
+        raise NovaError("password_mismatch", "The two new passwords are different. Nothing was changed.", 400)
+    ctx.user.password_hash = hash_password(str(f.get("new", "")))
+    _end_other_sessions(ctx)
+    D.audit(ctx.db, "user", ctx.user.email, "password_changed", ip_hash=_ip_hash(request))
+    return page(request, ctx, "Change password", [{"type": "alert", "level": "ok", "text": "Password changed. Other browsers were signed out."}])
 
 
 @app.get("/mfa", response_class=HTMLResponse)
@@ -373,6 +439,7 @@ async def mfa_confirm(request: Request, ctx: Ctx):
     if not ctx.user.totp_sealed or not verify_totp(unseal(ctx.user.totp_sealed, f"totp:{ctx.user.id}"), str(f.get("code", ""))):
         raise NovaError("bad_mfa", "That code did not match. Open /mfa again for a new secret.", 400)
     ctx.user.mfa_enabled, ctx.session.mfa_passed = True, True
+    _end_other_sessions(ctx)
     D.audit(ctx.db, "user", ctx.user.email, "mfa_enabled")
     return RedirectResponse("/", 303)
 
@@ -1144,7 +1211,7 @@ async def security(request: Request, ctx: Ctx):
         {"type": "text", "text": "Every change is written to the audit log."},
         {"type": "form", "action": "/security", "submit": "Save", "fields": fields},
         {"type": "kv", "title": "Your MFA", "items": {"Enabled": ctx.user.mfa_enabled, "This session verified": ctx.session.mfa_passed}},
-        {"type": "link", "href": "/mfa", "text": "Turn MFA on or off"},
+        {"type": "links", "items": [{"href": "/mfa", "text": "Turn MFA on or off"}, {"href": "/password", "text": "Change password"}]},
         {"type": "kv", "title": "Secrets (values are never shown)", "items": {n: ("set" if getattr(get_settings(), n) else "MISSING") for n in
                                                                                 ("token_encryption_key", "token_encryption_key_previous", "plan_signing_key", "session_secret", "google_client_id", "google_client_secret")}}])
 

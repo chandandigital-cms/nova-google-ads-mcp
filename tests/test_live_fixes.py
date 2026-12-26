@@ -219,6 +219,22 @@ def test_ga4_tools_build_official_requests(fake, monkeypatch):
     assert seen[2][1].startswith("v1alpha/") and seen[2][2]["conversionSpec"] == {"attributionModel": "LAST_CLICK"}
 
 
+def test_account_limited_token_cannot_read_analytics(fake):
+    import pytest
+
+    from nova_ads import db as D, services as S
+    from nova_ads.config import NovaError
+
+    from .conftest import ACCOUNT, token_principal
+    limited = token_principal(accounts=[ACCOUNT])
+    with D.session_scope() as db:
+        for call in (lambda: S.ga4_properties(db, limited), lambda: S.gtm(db, limited), lambda: S.merchant(db, limited, "1"),
+                     lambda: S.ga4_run(db, limited, "1", "runReport", {})):
+            with pytest.raises(NovaError) as e:
+                call()
+            assert e.value.code == "forbidden"
+
+
 def test_change_event_limit_leaves_room_for_the_extra_row():
     _, limit = gaql.bounded_gaql("SELECT change_event.change_date_time FROM change_event WHERE change_event.change_date_time > '2026-01-01'", 1_000_000_000)
     assert limit + 1 == 10_000  # Google refuses more; search() adds one row to detect truncation

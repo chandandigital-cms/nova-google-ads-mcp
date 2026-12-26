@@ -40,6 +40,7 @@ def test_redirects_and_headers(client):
     assert r.headers["location"] == "/setup"
     r = client.get("/setup")
     assert "default-src 'none'" in r.headers["content-security-policy"] and r.headers["x-frame-options"] == "DENY"
+    assert r.headers["x-robots-tag"].startswith("noindex")
     assert r.headers["referrer-policy"] == "same-origin"  # no-referrer makes browsers send Origin: null on form POSTs
 
 
@@ -55,8 +56,8 @@ def test_bearer_and_cross_origin_refused(client):
 
 def test_login_wrong_password_and_rate_limit(client):
     setup_and_login(client)
-    for _ in range(9):
-        client.post("/login", data={"email": "admin@example.test", "password": "wrong-password!!"}, headers=ORIGIN)
+    for _ in range(10):
+        assert client.post("/login", data={"email": "admin@example.test", "password": "wrong-password!!"}, headers=ORIGIN).status_code == 401
     r = client.post("/login", data={"email": "admin@example.test", "password": "wrong-password!!"}, headers=ORIGIN)
     assert r.status_code == 429
 
@@ -97,6 +98,55 @@ def test_mfa_is_optional_but_enforced_once_enabled(client):
     assert save() == 403
     assert client.post("/mfa/off", data={"csrf": csrf, "code": code()}, headers=ORIGIN, follow_redirects=False).status_code == 303
     assert save() == 303
+
+
+PASSWORD = {"email": "admin@example.test", "password": "correct horse battery staple"}
+
+
+@pytest.mark.parametrize("peer,fwd,want", [
+    ("173.245.48.1", "1.1.1.1, 8.8.4.4", "8.8.4.4"),  # Cloudflare appends the real visitor; the left part is invented
+    ("8.8.4.4", "1.1.1.1", "8.8.4.4"),  # straight to the server
+    ("127.0.0.1", "1.1.1.1, 8.8.4.4, 173.245.48.1", "8.8.4.4"),  # local proxy behind Cloudflare
+    ("173.245.48.1", "1.1.1.1, 2a06:98c0:3600::103", "2a06:98c0:3600::/64"),  # a Cloudflare Worker cannot hide behind an invented address
+    ("2001:4860:1:2:3::4", "", "2001:4860:1:2::/64"),
+])
+def test_client_ip_cannot_be_invented(peer, fwd, want):
+    from starlette.requests import Request
+    assert web._client_ip(Request({"type": "http", "client": (peer, 1), "headers": [(b"x-forwarded-for", fwd.encode())]})) == want
+
+
+def test_shared_login_limit_cannot_lock_out_a_known_place(client):
+    setup_and_login(client)
+    client.cookies.clear()
+    with D.session_scope() as db:
+        web.rate_limit(db, "login:global", 100)
+        db.get(D.RateLimit, "login:global").count = 100
+    assert client.post("/login", data=PASSWORD, headers=ORIGIN, follow_redirects=False).status_code == 303
+    with D.session_scope() as db:
+        for row in db.scalars(select(D.AuditLog).where(D.AuditLog.action == "login")):
+            row.ip_hash = "elsewhere"
+    assert client.post("/login", data=PASSWORD, headers=ORIGIN, follow_redirects=False).status_code == 429
+
+
+def test_successful_logins_are_never_limited(client):
+    setup_and_login(client)
+    for _ in range(12):
+        client.cookies.clear()
+        assert client.post("/login", data=PASSWORD, headers=ORIGIN, follow_redirects=False).status_code == 303
+
+
+def test_change_password(client):
+    csrf = setup_and_login(client)
+    other = TestClient(web.app, base_url="http://testserver")
+    assert other.post("/login", data=PASSWORD, headers=ORIGIN, follow_redirects=False).status_code == 303
+    new = "a much newer passphrase"
+    send = lambda cur, a, b: client.post("/password", data={"csrf": csrf, "current": cur, "new": a, "repeat": b}, headers=ORIGIN).status_code  # noqa: E731
+    assert send("wrong", new, new) == 400 and send(PASSWORD["password"], new, new + "x") == 400 and send(PASSWORD["password"], "short", "short") == 400
+    assert other.get("/plans", follow_redirects=False).status_code == 200  # failed attempts change nothing
+    assert send(PASSWORD["password"], new, new) == 200
+    assert client.get("/plans", follow_redirects=False).status_code == 200 and other.get("/plans", follow_redirects=False).status_code == 303
+    assert other.post("/login", data=PASSWORD, headers=ORIGIN).status_code == 401
+    assert other.post("/login", data=PASSWORD | {"password": new}, headers=ORIGIN, follow_redirects=False).status_code == 303
 
 
 def test_failed_login_does_not_look_like_the_dashboard(client):
@@ -143,7 +193,7 @@ def test_lists_never_sort_big_json_columns(client, fake):
 def test_pages_render(client):
     setup_and_login(client)
     for path in ("/", "/connections", "/accounts", "/managers", "/plans", "/executions", "/alerts", "/monitoring", "/scheduled", "/tools", "/tokens",
-                 "/usage", "/logs", "/security", "/users", "/settings", "/keyword-planner", "/landing-audit", f"/accounts/{ACCOUNT}/audit"):
+                 "/usage", "/logs", "/security", "/users", "/settings", "/password", "/keyword-planner", "/landing-audit", f"/accounts/{ACCOUNT}/audit"):
         r = client.get(path)
         assert r.status_code == 200, (path, r.status_code, r.text[:300])
 
