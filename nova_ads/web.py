@@ -132,8 +132,17 @@ async def security_headers(request: Request, call_next: Callable) -> Response:
 
 @app.exception_handler(NovaError)
 async def nova_error(request: Request, e: NovaError) -> Response:
-    return templates.TemplateResponse(request, "page.html", {"title": "Error", "nav": NAV, "icons": ICONS, "path": "", "user": None, "csrf": "", "blocks": [
-        {"type": "alert", "level": "error", "text": f"{e.message} ({e.code})"}, {"type": "json", "data": e.details} if e.details else {"type": "text", "text": ""}]}, status_code=e.status)
+    # No menu: whoever sees this page is not signed in (a failed login must not look like the dashboard).
+    return templates.TemplateResponse(request, "page.html", {"title": "Error", "nav": [], "icons": ICONS, "path": "", "user": None, "csrf": "",
+                                                             "blocks": _error_blocks(request, e)}, status_code=e.status)
+
+
+def _error_blocks(request: Request, e: NovaError) -> list[dict]:
+    from urllib.parse import urlsplit
+    ref = urlsplit(request.headers.get("referer", ""))
+    back = ref.path + (f"?{ref.query}" if ref.query else "") if ref.netloc == urlsplit(get_settings().public_origin).netloc and ref.path else "/"
+    return [{"type": "alert", "level": "error", "text": f"{e.message} ({e.code})"}, *([{"type": "json", "data": e.details}] if e.details else []),
+            {"type": "link", "href": back, "text": "← Go back"}]
 
 
 # ------------------------------------------------------------------ helpers
@@ -211,18 +220,13 @@ def guarded(admin: bool = False, mfa: bool = False):
                     from urllib.parse import quote
                     target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
                     return RedirectResponse("/login" if target == "/" else f"/login?next={quote(target, safe='')}", 303)
-                if admin or mfa:
-                    require_admin(ctx, mfa)
                 try:
+                    if admin or mfa:
+                        require_admin(ctx, mfa)
                     return await fn(request, ctx, **kw)
                 except NovaError as e:
                     db.rollback()
-                    from urllib.parse import urlsplit
-                    ref = urlsplit(request.headers.get("referer", ""))
-                    back = ref.path + (f"?{ref.query}" if ref.query else "") if ref.netloc == urlsplit(get_settings().public_origin).netloc and ref.path else "/"
-                    return page(request, ctx, "Error", [{"type": "alert", "level": "error", "text": f"{e.message} ({e.code})"},
-                                                        *([{"type": "json", "data": e.details}] if e.details else []),
-                                                        {"type": "link", "href": back, "text": "← Go back"}], e.status)
+                    return page(request, ctx, "Error", _error_blocks(request, e), e.status)
         import inspect
         sig = inspect.signature(fn)
         # FastAPI reads path/query parameters from the signature: expose the handler's own parameters minus ctx.
@@ -296,6 +300,9 @@ async def setup(request: Request):
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request):
+    with D.session_scope() as db:
+        if load_user(db, request):  # already signed in: a form here would suggest otherwise
+            return RedirectResponse(safe_next(request.query_params.get("next")), 303)
     return templates.TemplateResponse(request, "page.html", {"title": "Sign in", "nav": [], "icons": ICONS, "user": None, "csrf": "", "blocks": [
         {"type": "form", "action": "/login", "submit": "Sign in", "public": True, "fields": [
             {"name": "email", "label": "Email", "type": "email"}, {"name": "password", "label": "Password", "type": "password"},
@@ -401,7 +408,7 @@ async def overview(request: Request, ctx: Ctx):
     days = [(dt.date.today() - dt.timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
     hist: dict[tuple[str, str], int] = {(u.day, u.metric): u.value for u in db.scalars(select(D.ApiUsage).where(D.ApiUsage.day >= days[0]))}
     by_status = dict(db.execute(select(D.ChangePlan.status, func.count()).group_by(D.ChangePlan.status)).all())
-    recent = list(db.scalars(select(D.ChangePlan).order_by(D.ChangePlan.created_at.desc()).limit(6)))
+    recent = D.newest(db, D.ChangePlan, D.ChangePlan.created_at, 6)
     visible = {a.customer_id for a in C.visible_accounts(db, ctx.p)}
     blocks += [
         {"type": "stats", "items": [
@@ -585,7 +592,7 @@ async def account_section(request: Request, ctx: Ctx, cid: str, section: str):
         {"name": "start", "label": "Start", "type": "date", "value": start}, {"name": "end", "label": "End", "type": "date", "value": end}]}
     title = f"{acct.name} ({acct.customer_id}) - {dict(ACCOUNT_SECTIONS).get(section, section)}"
     if section == "audit":
-        rows = list(ctx.db.scalars(select(D.Report).where(D.Report.account_id == acct.customer_id, D.Report.kind == "audit").order_by(D.Report.created_at.desc()).limit(20)))
+        rows = D.newest(ctx.db, D.Report, D.Report.created_at, 20, D.Report.account_id == acct.customer_id, D.Report.kind == "audit")
         return page(request, ctx, title, [nav, {"type": "buttons", "items": [{"action": f"/accounts/{acct.customer_id}/audit/run", "text": "Run audit now"}]},
                                           table([{"id": r.id, "score": r.score, "created": dt.datetime.fromtimestamp(r.created_at).isoformat()} for r in rows], title="History"),
                                           *[{"type": "link", "href": f"/reports/{r.id}", "text": f"Open report {r.id[:8]}"} for r in rows[:5]]])
@@ -755,11 +762,9 @@ async def merchant(request: Request, ctx: Ctx):
 async def plans(request: Request, ctx: Ctx):
     ids = {a.customer_id for a in C.visible_accounts(ctx.db, ctx.p)}
     status = request.query_params.get("status")
-    q = select(D.ChangePlan).order_by(D.ChangePlan.created_at.desc()).limit(300)
-    if status:
-        q = q.where(D.ChangePlan.status == status)
+    found = D.newest(ctx.db, D.ChangePlan, D.ChangePlan.created_at, 300, *([D.ChangePlan.status == status] if status else []))
     rows = [{"plan": r.id, "account": r.account_id, "status": r.status, "operations": len(r.plan_json["operations"]), "permissions": ", ".join(r.plan_json["required_permissions"]),
-             "created_by": r.created_by, "created": dt.datetime.fromtimestamp(r.created_at).isoformat(timespec="minutes")} for r in ctx.db.scalars(q) if r.account_id in ids]
+             "created_by": r.created_by, "created": dt.datetime.fromtimestamp(r.created_at).isoformat(timespec="minutes")} for r in found if r.account_id in ids]
     return page(request, ctx, "Plans", [{"type": "links", "items": [{"href": f"/plans?status={s}", "text": s} for s in ("ready", "approved", "draft", "succeeded", "outcome_unknown", "failed", "rejected", "cancelled")]},
                                                      table(rows), *[{"type": "link", "href": f"/plans/{r['plan']}", "text": f"Review {r['plan'][:8]} ({r['status']})"} for r in rows[:50]]])
 
@@ -830,9 +835,10 @@ async def plan_action(request: Request, ctx: Ctx, pid: str, action: str):
 async def executions(request: Request, ctx: Ctx):
     ids = {a.customer_id for a in C.visible_accounts(ctx.db, ctx.p)}
     rows = []
-    for ex, plan in ctx.db.execute(select(D.Execution, D.ChangePlan).join(D.ChangePlan, D.ChangePlan.id == D.Execution.plan_id).order_by(D.Execution.started_at.desc()).limit(300)):
-        if plan.account_id in ids:
-            rows.append({"plan": ex.plan_id, "account": plan.account_id, "status": ex.status, "by": ex.executed_by, "started": dt.datetime.fromtimestamp(ex.started_at).isoformat(timespec="seconds"),
+    account_of = dict(ctx.db.execute(select(D.ChangePlan.id, D.ChangePlan.account_id)).all())
+    for ex in D.newest(ctx.db, D.Execution, D.Execution.started_at, 300):
+        if account_of[ex.plan_id] in ids:
+            rows.append({"plan": ex.plan_id, "account": account_of[ex.plan_id], "status": ex.status, "by": ex.executed_by, "started": dt.datetime.fromtimestamp(ex.started_at).isoformat(timespec="seconds"),
                          "request_id": ex.request_id, "succeeded": (ex.report_json or {}).get("succeeded"), "uncertain": (ex.report_json or {}).get("uncertain")})
     return page(request, ctx, "Execution History", [table(rows)])
 

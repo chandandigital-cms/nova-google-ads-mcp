@@ -771,7 +771,7 @@ def audit_run(account_id: Acct, start: Date | None = None, end: Date | None = No
 @tool("audit_history", "read", "Previous audits and optimisation reports for an account (IDs, scores, dates).")
 def audit_history(account_id: Acct) -> dict:
     acct = resolve_account(DB(), P(), account_id)
-    rows = DB().scalars(select(D.Report).where(D.Report.account_id == acct.customer_id).order_by(D.Report.created_at.desc()).limit(100))
+    rows = D.newest(DB(), D.Report, D.Report.created_at, 100, D.Report.account_id == acct.customer_id)
     return {"reports": [{"id": r.id, "kind": r.kind, "score": r.score, "created_at": r.created_at} for r in rows]}
 
 

@@ -6,7 +6,8 @@ import re
 import pyotp
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
 
 from nova_ads import db as D, engine as E, web
 from nova_ads.security import unseal
@@ -96,6 +97,47 @@ def test_mfa_is_optional_but_enforced_once_enabled(client):
     assert save() == 403
     assert client.post("/mfa/off", data={"csrf": csrf, "code": code()}, headers=ORIGIN, follow_redirects=False).status_code == 303
     assert save() == 303
+
+
+def test_failed_login_does_not_look_like_the_dashboard(client):
+    csrf = setup_and_login(client)
+    assert client.get("/login?next=/plans", follow_redirects=False).headers["location"] == "/plans"  # already signed in
+    client.get("/mfa")
+    with D.session_scope() as db:
+        u = db.scalar(select(D.User))
+        code = pyotp.TOTP(unseal(u.totp_sealed, f"totp:{u.id}")).now
+    client.post("/mfa", data={"csrf": csrf, "code": code()}, headers=ORIGIN)
+    client.post("/logout", data={"csrf": csrf}, headers=ORIGIN)
+    login = {"email": "admin@example.test", "password": "correct horse battery staple"}
+    for extra in ({}, {"totp": ""}, {"totp": "000"}):
+        r = client.post("/login", data=login | extra, headers=ORIGIN, follow_redirects=False)
+        assert r.status_code == 401 and "MFA code" in r.text and "set-cookie" not in r.headers
+        assert 'aria-label="Main"' not in r.text and "/connections" not in r.text  # no admin menu
+        assert client.get("/plans", follow_redirects=False).headers["location"].startswith("/login")
+    assert client.post("/login", data=login | {"totp": code()}, headers=ORIGIN, follow_redirects=False).status_code == 303
+    assert client.get("/plans", follow_redirects=False).status_code == 200
+
+
+def test_lists_never_sort_big_json_columns(client, fake):
+    """MySQL error 1038 broke / and /plans once a plan held an image bigger than the sort buffer."""
+    setup_and_login(client)
+    with D.session_scope() as db:
+        pids = [E.create_campaign_plan(db, token_principal(), ACCOUNT, search_spec())["plan_id"] for _ in range(2)]
+        for n, pid in enumerate(pids):
+            db.get(D.ChangePlan, pid).created_at = D.now() + n
+            db.add(D.Execution(plan_id=pid, status="succeeded", executed_by="t", started_at=D.now() + n))
+    seen: list[str] = []
+    note = lambda conn, cur, sql, *a: seen.append(sql)  # noqa: E731
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        for path in ("/", "/plans", "/plans?status=draft", "/executions", f"/accounts/{ACCOUNT}/audit"):
+            html = client.get(path)
+            assert html.status_code == 200, path
+            if path in ("/plans", "/executions"):
+                assert html.text.index(pids[1]) < html.text.index(pids[0]), path  # newest first
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    assert not [s for s in seen if "ORDER BY" in s and ("plan_json" in s or "report_json" in s or "reports.data" in s)]
 
 
 def test_pages_render(client):

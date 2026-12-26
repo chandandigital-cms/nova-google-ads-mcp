@@ -463,6 +463,14 @@ def get_setting(db: Session, name: str) -> Any:
     return row.value if row is not None else DEFAULT_SETTINGS.get(name)
 
 
+def newest(db: Session, model: Any, order: Any, limit: int, *where: Any) -> list[Any]:
+    """Latest rows first. Sorts IDs only: MySQL fails with "Out of sort memory" (1038) when a JSON value is bigger than its sort buffer."""
+    pk = model.__mapper__.primary_key[0]
+    ids = list(db.scalars(select(pk).where(*where).order_by(order.desc()).limit(limit)))
+    rows = {getattr(r, pk.key): r for r in db.scalars(select(model).where(pk.in_(ids)))}
+    return [rows[i] for i in ids]
+
+
 def set_setting(db: Session, name: str, value: Any, by: str | None = None) -> None:
     row = db.get(SystemSetting, name)
     if row is None:

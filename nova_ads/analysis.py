@@ -306,7 +306,7 @@ def run_audit(db: Session, p: Principal, account_id: str, start: str | None = No
            "warnings": [f for f in findings if f["status"] == "fail" and f["severity"] == "warning"],
            "opportunities": [f for f in findings if f["status"] == "fail" and f["severity"] == "opportunity"],
            "findings": findings, "unreadable": d.errors, "not_verifiable_via_api": NOT_VERIFIABLE}
-    prev = db.scalar(select(D.Report).where(D.Report.account_id == account.customer_id, D.Report.kind == "audit").order_by(D.Report.created_at.desc()))
+    prev = next(iter(D.newest(db, D.Report, D.Report.created_at, 1, D.Report.account_id == account.customer_id, D.Report.kind == "audit")), None)
     if prev is not None:
         before = {f["id"]: f["status"] for f in prev.data.get("findings", [])}
         out["comparison"] = {"previous_report_id": prev.id, "previous_score": prev.score,
