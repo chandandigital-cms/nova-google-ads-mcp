@@ -214,7 +214,7 @@ def account_change_history(account_id: Acct, days: int = 14, limit: int = 1000) 
     since, until = ((now - dt.timedelta(days=days) + dt.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S"), (now + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"))
     q = (f"SELECT change_event.change_date_time, change_event.change_resource_type, change_event.change_resource_name, change_event.client_type, "
          f"change_event.resource_change_operation, change_event.changed_fields FROM change_event "
-         f"WHERE change_event.change_date_time >= '{since}' AND change_event.change_date_time <= '{until}' ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 10000))}")
+         f"WHERE change_event.change_date_time >= '{since}' AND change_event.change_date_time <= '{until}' ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 9999))}")
     return S.run_query(DB(), P(), account_id, q, limit)[1]
 
 

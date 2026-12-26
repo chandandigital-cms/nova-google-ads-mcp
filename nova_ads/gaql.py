@@ -66,7 +66,7 @@ def bounded_gaql(query: str, max_rows: int, requested: int | None = None) -> tup
         query, tail = query[: len(query) - len(tail)] + fixed, fixed
     resource = m.group(2).lower()
     if resource == "change_event":
-        cap = min(cap, 10_000)  # Google's own limit for change_event
+        cap = min(cap, 9_999)  # Google allows 10,000 for change_event; search() asks for one extra row
         if "change_event.change_date_time" not in tail.lower():
             raise NovaError("invalid_query", "change_event needs a WHERE filter on change_event.change_date_time (Google requirement).", 400)
     lm = re.search(r"\bLIMIT\s+(\d+)\s*$", tail, re.I)

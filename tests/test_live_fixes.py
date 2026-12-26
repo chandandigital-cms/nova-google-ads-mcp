@@ -217,3 +217,8 @@ def test_ga4_tools_build_official_requests(fake, monkeypatch):
     assert seen[0][1] == "v1beta/properties/12/googleAdsLinks?pageSize=200"
     assert seen[1][1] == "v1beta/properties/12:runRealtimeReport" and seen[1][2]["dimensionFilter"] == {"filter": {"fieldName": "country", "stringFilter": {"value": "India"}}}
     assert seen[2][1].startswith("v1alpha/") and seen[2][2]["conversionSpec"] == {"attributionModel": "LAST_CLICK"}
+
+
+def test_change_event_limit_leaves_room_for_the_extra_row():
+    _, limit = gaql.bounded_gaql("SELECT change_event.change_date_time FROM change_event WHERE change_event.change_date_time > '2026-01-01'", 1_000_000_000)
+    assert limit + 1 == 10_000  # Google refuses more; search() adds one row to detect truncation
